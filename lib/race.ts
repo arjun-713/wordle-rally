@@ -4,45 +4,56 @@ const rounded = (value: number) => Math.round(value * 10) / 10;
 export const resolvedWord = (room: Room, index: number, id: string) =>
   room.rounds[index].solved.includes(id) ||
   (room.rounds[index].guesses[id]?.length ?? 0) >= 6;
+// Scoring, out of 100: up to 50 for bonus points (6–1 per solve) and up to 50
+// for speed against the average finishing time. A missed word (six wrong
+// guesses, or still open when the race closes) earns no points and also
+// removes its share of the speed score: miss 1 of 5 and you keep 80% of your
+// speed credit. Everyone who finishes, or is still racing when it closes, gets
+// a total; nobody is disqualified for a single miss.
 export function raceStandings(room: Room): {
   standings: RaceStanding[];
   average: number | null;
 } {
-  const finishers = room.players.filter(
-    (p) =>
-      room.rounds.length > 0 &&
-      room.rounds.every((r) => r.solved.includes(p.id)) &&
-      room.race?.finishedAt[p.id] !== undefined,
-  );
-  const times = finishers.map((p) =>
-    Math.max(1, room.race!.finishedAt[p.id] - room.race!.startedAt),
-  );
+  const race = room.race;
+  const words = room.rounds.length;
+  const ended = room.status === "finished" && race?.endedAt !== undefined;
+  const solvedBy = (id: string) =>
+    room.rounds.filter((r) => r.solved.includes(id)).length;
+  // A run's time: when its last word was resolved, or the close of the race
+  // for anyone still going then. Null while still racing.
+  const timeFor = (id: string): number | null => {
+    if (!race) return null;
+    const finish = race.finishedAt[id];
+    if (finish !== undefined) return Math.max(1, finish - race.startedAt);
+    if (ended) return Math.max(1, race.endedAt! - race.startedAt);
+    return null;
+  };
+  // Runs with no solves at all don't set the pace for everyone else.
+  const times = room.players
+    .filter((p) => solvedBy(p.id) > 0)
+    .map((p) => timeFor(p.id))
+    .filter((t): t is number => t !== null);
   const average = times.length
     ? times.reduce((sum, time) => sum + time, 0) / times.length
     : null;
   const standings = room.players
     .map((player) => {
-      const solved = room.rounds.filter((r) =>
-        r.solved.includes(player.id),
-      ).length;
-      const finished = finishers.some((p) => p.id === player.id);
-      const elapsed = finished
-        ? Math.max(1, room.race!.finishedAt[player.id] - room.race!.startedAt)
-        : null;
-      const pointsScore = rounded(
-        (50 * player.score) / (6 * room.config.rounds),
-      );
+      const solved = solvedBy(player.id);
+      const elapsed = timeFor(player.id);
+      const pointsScore = rounded((50 * player.score) / (6 * words));
+      const share = words ? solved / words : 0;
       const speedScore =
         elapsed !== null && average !== null
-          ? rounded((50 * average) / (average + elapsed))
+          ? rounded(((50 * average) / (average + elapsed)) * share)
           : 0;
       return {
         id: player.id,
         name: player.name,
         points: player.score,
         solved,
+        missed: words - solved,
         resolved:
-          room.rounds.length > 0 &&
+          words > 0 &&
           room.rounds.every((_, index) => resolvedWord(room, index, player.id)),
         elapsed,
         pointsScore,
@@ -58,7 +69,7 @@ export function raceStandings(room: Room): {
     );
   return { standings, average };
 }
-// Once someone completes every word, the rest get a bounded window to finish.
+// Once someone resolves every word, the rest get a bounded window to finish.
 // Without it, one idle player who never leaves would hold the race open forever.
 export const RACE_GRACE_MS = 60000;
 export function raceDeadline(room: Room): number | null {
@@ -119,8 +130,9 @@ export function submitRaceGuess(
     player.score += 7 - guesses.length;
     (round.solvedAt ??= {})[player.id] = now;
   }
-  if (room.rounds.every((r) => r.solved.includes(player.id)))
-    room.race.finishedAt[player.id] = now;
+  // Finished once every word is resolved, solved or wasted.
+  if (room.rounds.every((_, i) => resolvedWord(room, i, player.id)))
+    room.race.finishedAt[player.id] ??= now;
   settleRace(room, now);
 }
 

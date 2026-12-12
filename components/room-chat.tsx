@@ -4,6 +4,7 @@ import { MessageCircle, Send, X } from "lucide-react";
 import type { ChatMessage, PublicRoom } from "@/lib/types";
 
 const MAX_LENGTH = 160; // matches CHAT_MAX_LENGTH on the server
+const GROUP_MS = 3 * 60 * 1000;
 
 function seenKey(code: string) {
   return `rally-chat-seen:${code}`;
@@ -155,20 +156,45 @@ export function RoomChat({
             {messages.length === 0 && (
               <li className="chat-empty">Say hi to the room.</li>
             )}
-            {messages.map((m) => (
-              <li
-                key={m.id}
-                className={`chat-message ${m.from === room.me ? "mine" : ""}`}
-              >
-                <span className="chat-meta">
-                  <strong>{nameOf(m)}</strong>
-                  <time dateTime={new Date(m.at).toISOString()}>
-                    {time(m.at)}
-                  </time>
-                </span>
-                <p>{m.text}</p>
-              </li>
-            ))}
+            {messages.map((m, i) => {
+              const mine = m.from === room.me;
+              // Back-to-back messages from one person within a few minutes
+              // share a single name-and-time header.
+              const prev = messages[i - 1];
+              const next = messages[i + 1];
+              const continues =
+                !!prev && prev.from === m.from && m.at - prev.at < GROUP_MS;
+              const continued =
+                !!next && next.from === m.from && next.at - m.at < GROUP_MS;
+              return (
+                <li
+                  key={m.id}
+                  className={[
+                    "chat-message",
+                    mine && "mine",
+                    continues && "continues",
+                    continued && "continued",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                >
+                  {!continues && (
+                    <span className="chat-meta">
+                      {!mine && <strong>{nameOf(m)}</strong>}
+                      <time dateTime={new Date(m.at).toISOString()}>
+                        {time(m.at)}
+                      </time>
+                    </span>
+                  )}
+                  <p>
+                    {mine || !continues ? null : (
+                      <span className="sr-only">{nameOf(m)}: </span>
+                    )}
+                    {m.text}
+                  </p>
+                </li>
+              );
+            })}
           </ol>
           {error && (
             <p className="chat-error" role="alert">

@@ -85,6 +85,8 @@ export type RaceStanding = {
   name: string;
   points: number;
   solved: number;
+  // Words that earned nothing: wasted, or still open when the race closed.
+  missed: number;
   resolved: boolean;
   elapsed: number | null;
   pointsScore: number;

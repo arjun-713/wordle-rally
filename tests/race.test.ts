@@ -7,7 +7,7 @@ import { getStats } from "../lib/stats";
 import type { Room } from "../lib/types";
 import words from "../data/guesses.json";
 
-test("Fast Fingers preserves independent words, excludes wasted runs, combines points/time and rematches safely", async (t) => {
+test("Fast Fingers preserves independent words, penalises wasted words, combines points/time and rematches safely", async (t) => {
   let now = Date.now();
   const started = now;
   t.mock.method(Date, "now", () => now);
@@ -63,7 +63,8 @@ test("Fast Fingers preserves independent words, excludes wasted runs, combines p
     (await roomAction(room.code, ids[0])).race!.endedAt,
     final.race!.endedAt,
   );
-  assert.equal(final.race!.average, 17000);
+  // Average of everyone with a solve: (14s + 20s + 30s) / 3.
+  assert.equal(Math.round(final.race!.average!), 21333);
   assert.equal(final.race!.standings[0].id, ids[0]);
   assert.deepEqual(
     final.race!.standings.map((p) => [
@@ -71,11 +72,14 @@ test("Fast Fingers preserves independent words, excludes wasted runs, combines p
       p.pointsScore,
       p.speedScore,
       p.total,
+      p.missed,
     ]),
+    // The third player wasted one of two words: no points for it, and half
+    // their speed credit (10.4 of 20.8), but still a total and a rank.
     [
-      [11, 45.8, 27.4, 73.2],
-      [12, 50, 23, 73],
-      [6, 25, 0, null],
+      [11, 45.8, 30.2, 76, 0],
+      [12, 50, 25.8, 75.8, 0],
+      [6, 25, 10.4, 35.4, 1],
     ],
   );
   assert.equal((await getStats(ids[0])).matchesWon, 1);
@@ -125,7 +129,9 @@ test("Fast Fingers closes a minute after the first complete run so idle players 
   assert.equal(closed.status, "finished");
   assert.equal(closed.race!.endedAt, started + 5000 + 60000);
   assert.equal(closed.race!.standings[0].id, ids[0]);
-  assert.equal(closed.race!.standings[1].total, null);
+  // The idle player is scored at the close: nothing solved, so 0.
+  assert.equal(closed.race!.standings[1].total, 0);
+  assert.equal(closed.race!.standings[1].missed, 1);
 });
 
 test("rivals see Fast Fingers progress as word states only, never letters", async () => {
@@ -161,4 +167,42 @@ test("rivals see Fast Fingers progress as word states only, never letters", asyn
     roomAction(room.code, ids[0], { action: "voteSkip" }),
     /no rounds to skip/,
   );
+});
+
+test("Fast Fingers: 4 of 5 in half the time beats 5 of 5 slowly", async (t) => {
+  let now = Date.now();
+  const started = now;
+  t.mock.method(Date, "now", () => now);
+  const ids = [randomUUID(), randomUUID()];
+  const room = await createRoom(ids[0], {
+    name: "Quick",
+    config: { mode: "race", players: 2, rounds: 5, seconds: 0 },
+  });
+  await roomAction(room.code, ids[1], { action: "join", name: "Steady" });
+  await roomAction(room.code, ids[0], { action: "start" });
+  const raw: Room = JSON.parse((await read(`rally:room:${room.code}`))!);
+  const answers = raw.rounds.map((r) => r.answer);
+  const wrong = words.filter((w) => !answers.includes(w));
+  const guess = (p: number, word: string, round: number) =>
+    roomAction(room.code, ids[p], { action: "guess", word, round });
+  // Quick: words 1–4 in two guesses each, wastes word 5, done at 40s.
+  now = started + 40000;
+  for (let i = 0; i < 4; i++) {
+    await guess(0, wrong[i], i);
+    await guess(0, answers[i], i);
+  }
+  for (const w of wrong.slice(10, 16)) await guess(0, w, 4);
+  // Steady: all five words in four guesses each, done at 90s (inside the
+  // 60s window the race allows after the first finish).
+  now = started + 90000;
+  for (let i = 0; i < 5; i++) {
+    for (const w of wrong.slice(30 + i * 3, 33 + i * 3)) await guess(1, w, i);
+    await guess(1, answers[i], i);
+  }
+  const view = await roomAction(room.code, ids[0]);
+  const [first, second] = view.race!.standings;
+  assert.equal(view.status, "finished");
+  assert.equal(first.name, "Quick", JSON.stringify(view.race!.standings));
+  assert.equal(first.missed, 1);
+  assert.ok(first.total! > second.total!);
 });

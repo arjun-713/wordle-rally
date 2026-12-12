@@ -116,8 +116,8 @@ export function Rules() {
       <ul>
         <li>Solve a set of words in any order. Skip and come back.</li>
         <li>
-          Score out of 100: half points, half speed. Solve every word to get
-          one.
+          Score out of 100: half points, half speed. A missed word earns nothing
+          and costs its share of your speed score.
         </li>
         <li>The race ends 60 seconds after the first finisher.</li>
       </ul>

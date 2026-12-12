@@ -3303,6 +3303,25 @@ button.standing-menu:hover {
   border-radius: 12px 12px 4px 12px;
   background: var(--lime);
 }
+/* A run of messages from one sender: one header, tight spacing, joined
+   bubble corners. */
+.chat-message.continues {
+  margin-top: -7px;
+}
+.chat-message.continues p {
+  border-top-left-radius: 4px;
+}
+.chat-message.continued p {
+  border-bottom-left-radius: 4px;
+}
+.chat-message.mine.continues p {
+  border-top-left-radius: 12px;
+  border-top-right-radius: 4px;
+}
+.chat-message.mine.continued p {
+  border-bottom-left-radius: 12px;
+  border-bottom-right-radius: 4px;
+}
 .chat-error {
   margin: 0;
   padding: 0 14px 6px;

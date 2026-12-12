@@ -201,7 +201,7 @@ export function RacePlay({
                   : word.solved
                     ? `Solved in ${word.guesses.length}/6 · +${7 - word.guesses.length} pts`
                     : word.exhausted
-                      ? "Out of guesses on this word"
+                      ? "Missed · no points, and its share of speed"
                       : `Word ${selected + 1} of ${race.words.length}`}
         </div>
         {countdown > 0 && (
@@ -291,8 +291,8 @@ function RaceRules({ average }: { average: number | null }) {
       </p>
       <p>
         Score out of 100: 50 for points, 50 for speed against the average time.
-        Solve every word to get one. The race ends 60 seconds after the first
-        finisher.
+        Each missed word also costs its share of your speed score (miss 1 of 5,
+        keep 80%). The race ends 60 seconds after the first finisher.
       </p>
       {average !== null && <p>Average time: {time(average, true)}</p>}
     </div>
@@ -397,6 +397,7 @@ function RaceResults({
                 </strong>
                 <span>
                   {row.solved}/{race.words.length} solved · {row.points} pts
+                  {row.missed > 0 && ` · ${row.missed} missed`}
                   {row.elapsed !== null
                     ? ` · ${time(row.elapsed, true)}`
                     : " · incomplete"}
@@ -404,6 +405,8 @@ function RaceResults({
                 {row.total !== null && (
                   <span>
                     {row.pointsScore} points + {row.speedScore} speed
+                    {row.missed > 0 &&
+                      ` (−${Math.round((row.missed / race.words.length) * 100)}% for missed)`}
                   </span>
                 )}
               </span>
