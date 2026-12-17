@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import guesses from "../data/guesses.json";
+import { resolveInvite } from "../lib/service";
 import { compareAndSet, read } from "../lib/store";
 import type { Room } from "../lib/types";
 import { createRoom, roomAction } from "./room-client";
@@ -292,4 +293,17 @@ test("a vote kick needs 80% of the other active players", async () => {
   await roomAction(code, ids[5], { action: "voteban", target });
   view = await roomAction(code, ids[0]);
   assert.ok(!view.players.some((p) => p.id === target), "removed at 5 votes");
+});
+
+test("new rooms use only the code and existing token links still resolve", async () => {
+  const { code } = await setup();
+  assert.equal("inviteToken" in (await secret(code)), false);
+  const token = randomUUID().replaceAll("-", "");
+  assert.equal(
+    await compareAndSet([
+      { key: `rally:invite:${token}`, expected: null, value: code, ttl: 60 },
+    ]),
+    true,
+  );
+  assert.equal(await resolveInvite(token), code);
 });

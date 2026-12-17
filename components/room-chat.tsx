@@ -1,6 +1,15 @@
 "use client";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { MessageCircle, Send, X } from "lucide-react";
+import {
+  Bell,
+  BellOff,
+  MessageCircle,
+  PanelRightClose,
+  Send,
+  Smile,
+} from "lucide-react";
+import { createPortal } from "react-dom";
+import { Modal } from "./shared";
 import type { ChatMessage, PublicRoom } from "@/lib/types";
 
 const MAX_LENGTH = 160; // matches CHAT_MAX_LENGTH on the server
@@ -25,14 +34,32 @@ function writeSeen(code: string, at: number) {
 // Room chat for players and spectators. Messages arrive with the room polls
 // that already run; sending is one request and never blocks a guess.
 export function RoomChat({
+  slot,
   room,
   onSend,
 }: {
+  slot: HTMLDivElement | null;
   room: PublicRoom;
   onSend: (text: string) => Promise<string | null>;
 }) {
   const messages = room.chat ?? [];
-  const [open, setOpen] = useState(false);
+  const [desktop, setDesktop] = useState(false);
+  const [sheet, setSheet] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [picker, setPicker] = useState(false);
+  const open = desktop ? !collapsed && !!slot : sheet;
+  useLayoutEffect(() => {
+    const query = window.matchMedia("(min-width: 900px)");
+    function resize() {
+      setDesktop(query.matches);
+      setSheet(false);
+      setPicker(false);
+    }
+    resize();
+    query.addEventListener("change", resize);
+    return () => query.removeEventListener("change", resize);
+  }, []);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
@@ -62,39 +89,63 @@ export function RoomChat({
   useEffect(() => {
     if (!latest || latest.id === previewed.current) return;
     previewed.current = latest.id;
-    if (open || latest.from === room.me || latest.at <= seenAt) return;
+    if (muted || open || latest.from === room.me || latest.at <= seenAt) return;
     setToast(latest);
     const timer = setTimeout(() => setToast(null), 3500);
     return () => clearTimeout(timer);
-  }, [latest?.id]);
+  }, [latest?.id, muted, open]);
 
-  // Keep the newest message in view.
+  const following = useRef(true);
   useLayoutEffect(() => {
     const list = listRef.current;
-    if (open && list) list.scrollTop = list.scrollHeight;
-  }, [open, messages.length]);
+    if (open && list && (following.current || latest?.from === room.me))
+      list.scrollTop = list.scrollHeight;
+  }, [open, latest?.id, picker, room.me]);
 
+  // Keep the sheet within the space above the phone's software keyboard.
   useEffect(() => {
-    if (!open) return;
-    inputRef.current?.focus({ preventScroll: true });
-    const close = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+    const viewport = window.visualViewport;
+    const dialog = listRef.current?.closest("dialog");
+    if (!sheet || !viewport || !dialog) return;
+    function fit() {
+      if (!dialog || !viewport) return;
+      dialog.style.maxHeight = viewport.height + "px";
+      dialog.style.bottom =
+        Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) +
+        "px";
+      if (following.current && listRef.current)
+        listRef.current.scrollTop = listRef.current.scrollHeight;
+    }
+    fit();
+    viewport.addEventListener("resize", fit);
+    viewport.addEventListener("scroll", fit);
+    return () => {
+      viewport.removeEventListener("resize", fit);
+      viewport.removeEventListener("scroll", fit);
     };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [open]);
+  }, [sheet]);
 
-  async function send(event: React.FormEvent) {
-    event.preventDefault();
-    const text = draft.trim();
+  function close() {
+    setPicker(false);
+    following.current = true;
+    if (desktop) setCollapsed(true);
+    else setSheet(false);
+  }
+  function show() {
+    setToast(null);
+    if (desktop) setCollapsed(false);
+    else setSheet(true);
+  }
+  async function send(reaction?: string) {
+    const text = reaction ?? draft.trim();
     if (!text || sending) return;
     setSending(true);
     setError("");
     const problem = await onSend(text);
     setSending(false);
     if (problem) setError(problem);
-    else setDraft("");
-    inputRef.current?.focus();
+    else if (!reaction)
+      setDraft((current) => (current === draft ? "" : current));
   }
 
   const nameOf = (m: ChatMessage) =>
@@ -102,18 +153,174 @@ export function RoomChat({
   const time = (at: number) =>
     new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
+  const mute = (
+    <button
+      className="icon-button"
+      aria-label={muted ? "Unmute chat" : "Mute chat"}
+      title={muted ? "Unmute chat" : "Mute chat"}
+      onClick={() => {
+        setMuted(!muted);
+        setToast(null);
+      }}
+    >
+      {muted ? <BellOff size={17} /> : <Bell size={17} />}
+    </button>
+  );
+  const thread = (
+    <section
+      id="room-chat"
+      className="chat-panel"
+      aria-label="Room chat"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        if (picker) {
+          event.preventDefault();
+          setPicker(false);
+          inputRef.current?.focus();
+        } else if (desktop) (event.target as HTMLElement).blur();
+      }}
+    >
+      {desktop && (
+        <header>
+          <h2>Chat</h2>
+          {mute}
+          <button
+            className="icon-button"
+            aria-label="Collapse chat"
+            onClick={close}
+          >
+            <PanelRightClose size={18} />
+          </button>
+        </header>
+      )}
+      <ol
+        ref={listRef}
+        onScroll={(event) => {
+          const list = event.currentTarget;
+          following.current =
+            list.scrollHeight - list.scrollTop - list.clientHeight < 24;
+        }}
+        className="chat-messages"
+        aria-live={muted ? "off" : "polite"}
+        aria-relevant="additions"
+      >
+        {messages.map((m, i) => {
+          const mine = m.from === room.me;
+          // Back-to-back messages from one person within a few minutes
+          // share a single name-and-time header.
+          const prev = messages[i - 1];
+          const next = messages[i + 1];
+          const continues =
+            !!prev && prev.from === m.from && m.at - prev.at < GROUP_MS;
+          const continued =
+            !!next && next.from === m.from && next.at - m.at < GROUP_MS;
+          return (
+            <li
+              key={m.id}
+              className={[
+                "chat-message",
+                mine && "mine",
+                continues && "continues",
+                continued && "continued",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+            >
+              {!continues && (
+                <span className="chat-meta">
+                  {!mine && <strong>{nameOf(m)}</strong>}
+                  <time dateTime={new Date(m.at).toISOString()}>
+                    {time(m.at)}
+                  </time>
+                </span>
+              )}
+              <p>
+                {mine || !continues ? null : (
+                  <span className="sr-only">{nameOf(m)}: </span>
+                )}
+                {m.text}
+              </p>
+            </li>
+          );
+        })}
+      </ol>
+      {error && (
+        <p className="chat-error" role="alert">
+          {error}
+        </p>
+      )}
+
+      <div className="chat-tools">
+        <div className="reactions">
+          {!desktop && mute}
+          {(picker
+            ? ["😎", "🤔", "🥳", "🤯", "❤️", "👍", "👀", "🙌", "😅", "😈"]
+            : ["😂", "🔥", "👏", "😭", "💀", "GG"]
+          ).map((value) => (
+            <button
+              type="button"
+              key={value}
+              disabled={sending}
+              aria-label={`Send ${value}`}
+              onClick={() => {
+                setPicker(false);
+                void send(value);
+              }}
+            >
+              {value}
+            </button>
+          ))}
+          <button
+            type="button"
+            aria-label="More emoji"
+            aria-expanded={picker}
+            onClick={() => setPicker(!picker)}
+          >
+            <Smile size={18} />
+          </button>
+        </div>
+        <form
+          className="chat-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void send();
+          }}
+        >
+          <input
+            type="text"
+            ref={inputRef}
+            value={draft}
+            onChange={(event) => {
+              setDraft(event.target.value.slice(0, MAX_LENGTH));
+              setError("");
+            }}
+            maxLength={MAX_LENGTH}
+            placeholder="Message…"
+            aria-label="Chat message"
+            autoComplete="off"
+            enterKeyHint="send"
+          />
+          <button
+            className="button primary chat-send"
+            disabled={!draft.trim() || sending}
+            onMouseDown={(event) => event.preventDefault()}
+            aria-label="Send message"
+          >
+            <Send size={17} />
+          </button>
+        </form>
+      </div>
+    </section>
+  );
+  if (desktop && slot && open) return createPortal(thread, slot);
   return (
     <>
       <button
         className="icon-button chat-toggle"
         aria-label={unread ? `Chat, ${unread} unread` : "Chat"}
-        aria-expanded={open}
-        aria-controls="room-chat"
         title="Chat"
-        onClick={() => {
-          setOpen((value) => !value);
-          setToast(null);
-        }}
+        aria-expanded={open}
+        onClick={show}
       >
         <MessageCircle size={19} />
         {unread > 0 && (
@@ -122,108 +329,17 @@ export function RoomChat({
           </span>
         )}
       </button>
-      {toast && !open && (
-        <button
-          className="chat-toast"
-          onClick={() => {
-            setOpen(true);
-            setToast(null);
-          }}
-        >
+      {sheet && (
+        <Modal title="Chat" close={close}>
+          {thread}
+        </Modal>
+      )}
+      {toast && !muted && !open && (
+        <button className="chat-toast" onClick={show}>
           <MessageCircle size={15} aria-hidden="true" />
           <strong>{toast.name}</strong>
           <span>{toast.text}</span>
         </button>
-      )}
-      {open && (
-        <section id="room-chat" className="chat-panel" aria-label="Room chat">
-          <header>
-            <h2>Chat</h2>
-            <button
-              className="icon-button"
-              aria-label="Close chat"
-              onClick={() => setOpen(false)}
-            >
-              <X size={18} />
-            </button>
-          </header>
-          <ol
-            ref={listRef}
-            className="chat-messages"
-            aria-live="polite"
-            aria-relevant="additions"
-          >
-            {messages.length === 0 && (
-              <li className="chat-empty">Say hi to the room.</li>
-            )}
-            {messages.map((m, i) => {
-              const mine = m.from === room.me;
-              // Back-to-back messages from one person within a few minutes
-              // share a single name-and-time header.
-              const prev = messages[i - 1];
-              const next = messages[i + 1];
-              const continues =
-                !!prev && prev.from === m.from && m.at - prev.at < GROUP_MS;
-              const continued =
-                !!next && next.from === m.from && next.at - m.at < GROUP_MS;
-              return (
-                <li
-                  key={m.id}
-                  className={[
-                    "chat-message",
-                    mine && "mine",
-                    continues && "continues",
-                    continued && "continued",
-                  ]
-                    .filter(Boolean)
-                    .join(" ")}
-                >
-                  {!continues && (
-                    <span className="chat-meta">
-                      {!mine && <strong>{nameOf(m)}</strong>}
-                      <time dateTime={new Date(m.at).toISOString()}>
-                        {time(m.at)}
-                      </time>
-                    </span>
-                  )}
-                  <p>
-                    {mine || !continues ? null : (
-                      <span className="sr-only">{nameOf(m)}: </span>
-                    )}
-                    {m.text}
-                  </p>
-                </li>
-              );
-            })}
-          </ol>
-          {error && (
-            <p className="chat-error" role="alert">
-              {error}
-            </p>
-          )}
-          <form className="chat-form" onSubmit={send}>
-            <input
-              ref={inputRef}
-              value={draft}
-              onChange={(event) => {
-                setDraft(event.target.value.slice(0, MAX_LENGTH));
-                setError("");
-              }}
-              maxLength={MAX_LENGTH}
-              placeholder="Message"
-              aria-label="Chat message"
-              autoComplete="off"
-              enterKeyHint="send"
-            />
-            <button
-              className="button primary chat-send"
-              disabled={!draft.trim() || sending}
-              aria-label="Send message"
-            >
-              <Send size={17} />
-            </button>
-          </form>
-        </section>
       )}
     </>
   );

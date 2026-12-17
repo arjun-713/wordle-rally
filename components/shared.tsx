@@ -1,14 +1,13 @@
 "use client";
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
-import Link from "next/link";
 export { api } from "@/lib/client-api";
 
 export function Logo() {
   return (
-    <Link href="/" className="logo" aria-label="Wordrally home">
+    <a href="/" className="logo" aria-label="Wordrally home">
       wordrally<span aria-hidden="true">.</span>
-    </Link>
+    </a>
   );
 }
 export function Modal({
@@ -106,15 +105,15 @@ export function Rules() {
       <BoardLegend />
       <h3>With friends</h3>
       <ul>
-        <li>Everyone gets the same word on their own board.</li>
+        <li>Same word, separate boards. Only colours are shared.</li>
         <li>
           Classic: 1 point per solve. Bonus: 6–1 points, fewer guesses = more.
         </li>
-        <li>The host starts each round. Tied leaders share the win.</li>
+        <li>Tied leaders share the win.</li>
       </ul>
       <h3>Fast Fingers</h3>
       <ul>
-        <li>Solve a set of words in any order. Skip and come back.</li>
+        <li>Solve in any order. Skip and return.</li>
         <li>
           Score out of 100: half points, half speed. A missed word earns nothing
           and costs its share of your speed score.
@@ -122,10 +121,7 @@ export function Rules() {
         <li>The race ends 60 seconds after the first finisher.</li>
       </ul>
       <h3>Solo</h3>
-      <p>
-        Unlimited never runs out. Daily is one word for everyone, new at
-        midnight UTC.
-      </p>
+      <p>Daily resets at midnight UTC. Play Unlimited anytime.</p>
     </div>
   );
 }

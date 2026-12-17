@@ -39,12 +39,12 @@ test("play hub, real room creation, invites, independent turns and rematch", asy
     await screenshot(page, `home-${width}`, width, height);
   await accessible(page);
   const create = page.getByRole("button", {
-    name: "Create a room",
+    name: "Create room",
     exact: true,
   });
   await create.click();
   const dialog = page.getByRole("dialog", {
-    name: "Create a room",
+    name: "Create room",
     exact: true,
   });
   await expect(dialog).toBeVisible();
@@ -56,23 +56,23 @@ test("play hub, real room creation, invites, independent turns and rematch", asy
   await dialog
     .getByRole("button", { name: "Create room", exact: true })
     .click();
-  await expect(page).toHaveURL(/\/room\/[A-Z2-9]{6}$/);
-  const code = new URL(page.url()).pathname.split("/").pop()!;
+  await expect(page).toHaveURL(/\/#[A-Z2-9]{6}$/);
+  const code = new URL(page.url()).hash.slice(1);
   await expect(
-    page.getByRole("button", { name: "Start the match" }),
+    page.getByRole("button", { name: "Start match" }),
   ).toBeDisabled();
   await screenshot(page, "lobby-mobile", 390, 844);
   const context = await browser.newContext(),
     guest = await context.newPage();
   try {
-    await guest.goto(`/room/${code}`);
+    await guest.goto(`/#${code}`);
     await guest.getByLabel("Your name").fill("Maya");
     await guest.getByRole("button", { name: "Join room", exact: true }).click();
     await expect(
-      page.getByRole("button", { name: "Start the match" }),
+      page.getByRole("button", { name: "Start match" }),
     ).toBeEnabled();
     await screenshot(page, "lobby-desktop");
-    await page.getByRole("button", { name: "Start the match" }).click();
+    await page.getByRole("button", { name: "Start match" }).click();
     await expect(
       guest.getByRole("table", { name: "Your word board" }),
     ).toBeVisible();
@@ -82,9 +82,7 @@ test("play hub, real room creation, invites, independent turns and rematch", asy
         .answer,
     ).toBeUndefined();
     for (const word of wrongWords(answer)) await guess(page, word);
-    await expect(page.locator(".game-status")).toContainText(
-      "others still playing",
-    );
+    await expect(page.locator(".game-status")).toContainText("Out of guesses");
     await guess(guest, answer);
     await expect(
       page.getByRole("button", { name: "Next round" }),
@@ -128,6 +126,12 @@ test("play hub, real room creation, invites, independent turns and rematch", asy
       page.getByRole("button", { name: "Rematch", exact: true }),
     ).toBeVisible();
     await screenshot(page, "match-result-mobile", 390, 844);
+    await guest.getByRole("button", { name: "Send GG", exact: true }).click();
+    await page.getByRole("button", { name: /^Chat/ }).click();
+    await expect(page.locator(".chat-message")).toContainText("GG", {
+      timeout: 15000,
+    });
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Rematch", exact: true }).click();
     await expect(guest.getByLabel("Room lobby")).toBeVisible();
     expect(
@@ -289,7 +293,9 @@ test("players chat in a room: a new message shows a badge, then the thread", asy
   try {
     const [host, guest] = f.pages;
     await Promise.all(f.pages.map((p) => p.goto(`/room/${f.code}`)));
-    await host.getByRole("button", { name: "Chat", exact: true }).click();
+    await guest.setViewportSize({ width: 390, height: 844 });
+    await expect(host.getByLabel("Chat message")).toBeVisible();
+    await expect(host.getByLabel("Chat message")).not.toBeFocused();
     await host.getByLabel("Chat message").fill("good luck!");
     await host.getByRole("button", { name: "Send message" }).click();
     await expect(host.locator(".chat-message.mine")).toContainText(
@@ -300,11 +306,65 @@ test("players chat in a room: a new message shows a badge, then the thread", asy
     await expect(toggle).toBeVisible({ timeout: 15000 });
     await toggle.click();
     await expect(guest.locator(".chat-message")).toContainText("good luck!");
+    await expect(guest.getByRole("dialog")).toHaveCSS("opacity", "1");
+    await screenshot(guest, "chat-mobile", 390, 844);
+    await guest.getByRole("button", { name: "Close dialog" }).click();
     // Reading the thread clears the unread badge.
     await expect(
       guest.getByRole("button", { name: "Chat", exact: true }),
     ).toBeVisible();
     await accessible(guest);
+  } finally {
+    await f.close();
+  }
+});
+
+test("room layout keeps chat and guesses independent across screen sizes", async ({
+  browser,
+}) => {
+  const f = await friends(browser, {
+    mode: "duel",
+    players: 2,
+    rounds: 1,
+    seconds: 0,
+  });
+  try {
+    const [host, guest] = f.pages;
+    await start(f.pages, f.code);
+    const draft = host.getByLabel("Chat message");
+    const guessInput = host.getByLabel("Type your five-letter guess");
+    await host.keyboard.type("ab");
+    await expect(guessInput).toHaveValue("AB");
+    await draft.fill("hello");
+    await draft.press("Enter");
+    await expect(draft).toHaveValue("");
+    await expect(guessInput).toHaveValue("AB");
+    await draft.press("Escape");
+    await host.keyboard.type("c");
+    await expect(guessInput).toHaveValue("ABC");
+    await guest.getByRole("button", { name: "Send 🔥" }).click();
+    await expect(host.locator(".chat-message").last()).toContainText("🔥");
+    await expect(guessInput).toBeFocused();
+    await draft.fill("unsent");
+    await host.getByRole("button", { name: "Collapse chat" }).click();
+    await host.getByRole("button", { name: "Chat", exact: true }).click();
+    await expect(draft).toHaveValue("unsent");
+    for (const width of [1440, 1100, 1024, 900]) {
+      await screenshot(host, "chat-" + width, width, 800);
+      const board = (await host.locator(".keyboard").boundingBox())!;
+      const chat = (await host.locator(".chat-panel").boundingBox())!;
+      expect(chat.x).toBeGreaterThan(board.x + board.width);
+      if (width >= 1100) {
+        const standings = (await host.locator(".standings").boundingBox())!;
+        expect(standings.x + standings.width).toBeLessThan(board.x);
+        expect(Math.abs(board.x + board.width / 2 - width / 2)).toBeLessThan(1);
+      }
+    }
+    await host.setViewportSize({ width: 320, height: 700 });
+    await host.getByRole("button", { name: "Chat", exact: true }).click();
+    await expect(draft).toHaveValue("unsent");
+    await draft.press("Escape");
+    await expect(guessInput).toHaveValue("ABC");
   } finally {
     await f.close();
   }
@@ -478,9 +538,7 @@ test("four real clients play a team championship with bonus scores and fixed tea
         await expect(
           f.pages[0].getByRole("button", { name: "Green", exact: true }),
         ).toBeDisabled();
-        await f.pages[0]
-          .getByRole("button", { name: "Start the match" })
-          .click();
+        await f.pages[0].getByRole("button", { name: "Start match" }).click();
         for (const page of f.pages)
           await expect(
             page.getByLabel("Type your five-letter guess"),
@@ -547,10 +605,13 @@ test("invalid codes and room/API boundaries fail clearly without exposing anothe
   browser,
 }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "Join with code" }).click();
+  await page.getByRole("button", { name: "Join room" }).click();
   await page.getByLabel("Your name").fill("Guest");
   await page.getByLabel("Room code", { exact: true }).fill("ZZZZZZ");
-  await page.getByRole("button", { name: "Join room", exact: true }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Join room", exact: true })
+    .click();
   await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
     /not found|expired/i,
   );
@@ -592,6 +653,155 @@ test("invalid codes and room/API boundaries fail clearly without exposing anothe
     expect("rounds" in rival).toBeFalsy();
     expect((await page.request.get(`/api/rooms/${f.code}`)).status()).toBe(403);
     await accessible(f.pages[1]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("Fast Fingers keeps progress and chat accessible in a full room", async ({
+  page,
+  playwright,
+  baseURL,
+}) => {
+  const response = await page.request.post("/api/rooms", {
+    data: {
+      name: "Host",
+      config: { mode: "race", players: 16, rounds: 20, seconds: 0 },
+    },
+  });
+  expect(response.ok()).toBeTruthy();
+  const { code } = await response.json();
+  for (let i = 1; i < 16; i++) {
+    const guest = await playwright.request.newContext({ baseURL });
+    try {
+      const joined = await guest.post(`/api/rooms/${code}`, {
+        data: { action: "join", name: `Player ${i}` },
+      });
+      expect(joined.ok()).toBeTruthy();
+    } finally {
+      await guest.dispose();
+    }
+  }
+  await start([page], code);
+  await expect(page.locator(".race-progress")).toHaveCount(16);
+  await expect(page.locator(".race-words button")).toHaveCount(20);
+  await screenshot(page, "race-full", 1100, 768);
+  const list = page.locator(".standings-list");
+  await expect(page.locator(".keyboard")).toBeInViewport({ ratio: 1 });
+  expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(
+    true,
+  );
+  await expect(page.getByLabel("Chat message")).toBeInViewport();
+  await screenshot(page, "race-full-mobile", 390, 844);
+  await expect(page.locator(".keyboard")).toBeInViewport({ ratio: 1 });
+  expect(
+    await page.evaluate(() => document.documentElement.scrollHeight),
+  ).toBeLessThan(944);
+  expect(await list.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+    true,
+  );
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await expect(page.getByLabel("Chat message")).toBeInViewport();
+});
+
+test("short invites support copy, refresh, history and legacy paths", async ({
+  page,
+  browser,
+}) => {
+  const f = await friends(browser, {
+    mode: "duel",
+    players: 2,
+    rounds: 1,
+    seconds: 0,
+  });
+  try {
+    const host = f.pages[0];
+    await host.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: async (text: string) =>
+            sessionStorage.setItem("test-copy", text),
+        },
+      });
+    });
+    await host.goto(`/room/${f.code}`);
+    await expect(host).toHaveURL(`/#${f.code}`);
+    await host.getByRole("button", { name: "Copy link" }).click();
+    const link = await host.evaluate(
+      () => sessionStorage.getItem("test-copy") ?? "",
+    );
+    expect(link).toBe(host.url());
+    await page.goto(link.toLowerCase());
+    await expect(
+      page.getByRole("heading", { name: "Join the room" }),
+    ).toBeVisible();
+    await page.getByRole("link", { name: "Home", exact: true }).click();
+    await expect(
+      page.getByRole("button", { name: "Create room" }),
+    ).toBeVisible();
+    await page.goBack();
+    await expect(
+      page.getByRole("heading", { name: "Join the room" }),
+    ).toBeVisible();
+    await host.reload();
+    await expect(host.getByLabel("Room lobby")).toBeVisible();
+    await host.getByRole("link", { name: "Modes" }).click();
+    await expect(host.getByRole("button", { name: "Join room" })).toBeVisible();
+  } finally {
+    await f.close();
+  }
+});
+
+test("a storage failure and a stalled recovery read don't block a multiplayer guess", async ({
+  browser,
+}) => {
+  const f = await friends(browser, {
+    mode: "duel",
+    players: 2,
+    rounds: 1,
+    seconds: 0,
+  });
+  const [host] = f.pages;
+  const ids: string[] = [];
+  let checks = 0;
+  try {
+    await start(f.pages, f.code);
+    const answer = (await roomSecret(f.code)).rounds[0].answer;
+    await host.route("**/api/rooms/*", async (route) => {
+      const request = route.request();
+      if (request.url().includes("fresh=1")) {
+        checks++;
+        // No response. The guess must still retry without a reload.
+        return;
+      }
+      if (
+        request.method() === "POST" &&
+        request.postDataJSON().action === "guess"
+      ) {
+        ids.push(request.postDataJSON().requestId);
+        if (ids.length === 1)
+          return route.fulfill({
+            status: 503,
+            json: { code: "STORAGE_SLOW", error: "Storage timed out" },
+          });
+        if (ids.length === 2) return route.abort("connectionreset");
+      }
+      await route.continue();
+    });
+    const input = host.getByLabel("Type your five-letter guess");
+    await input.fill(answer);
+    await input.press("Enter");
+    await expect(host.locator(".game-status")).toContainText("Solved in 1/6", {
+      timeout: 6500,
+    });
+    expect(checks).toBe(1);
+    expect(ids).toHaveLength(3);
+    expect(new Set(ids).size).toBe(1);
+    const view: PublicRoom = await (
+      await host.request.get(`/api/rooms/${f.code}?fresh=1`)
+    ).json();
+    expect(view.current?.guesses).toHaveLength(1);
+    expect(view.players.find((p) => p.id === view.me)?.score).toBe(1);
   } finally {
     await f.close();
   }

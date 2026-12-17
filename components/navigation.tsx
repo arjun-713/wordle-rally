@@ -18,10 +18,10 @@ export function TopNav({
       <Logo />
       <nav aria-label="Main navigation">
         {!home && (
-          <Link href="/" className="nav-action mode-link">
+          <a href="/" className="nav-action mode-link">
             <ArrowLeft size={17} />
             <span>Modes</span>
-          </Link>
+          </a>
         )}
         <Link
           href="/stats"

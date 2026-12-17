@@ -102,7 +102,7 @@ export async function friends(browser: Browser, config: Config) {
 }
 export async function start(pages: Page[], code: string) {
   await roomAction(pages[0], code, "start");
-  await Promise.all(pages.map((p) => p.goto(`/room/${code}`)));
+  await Promise.all(pages.map((p) => p.goto(`/#${code}`)));
   await Promise.all(
     pages.map((p) =>
       expect(p.getByRole("table", { name: "Your word board" })).toBeVisible(),

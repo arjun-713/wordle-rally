@@ -1,8 +1,13 @@
 "use client";
 import { useEffect, useState } from "react";
-import { ArrowRight, ArrowUpRight, CircleHelp, Hash, Plus } from "lucide-react";
+import {
+  CalendarDays,
+  Infinity as Unlimited,
+  CircleHelp,
+  Hash,
+  Plus,
+} from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import type { Config, PublicRoom } from "@/lib/types";
 import { api, Modal, Rules, savedName, saveName } from "./shared";
 import { TopNav } from "./navigation";
@@ -43,7 +48,6 @@ const preview = [
   },
 ];
 export default function Home() {
-  const router = useRouter();
   const [panel, setPanel] = useState<"create" | "join" | "rules" | null>(null);
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
@@ -54,7 +58,8 @@ export default function Home() {
     setName(savedName());
     // Wake the room-creation function while the player reads the page, so
     // "Create room" doesn't wait on a cold start. It touches no storage.
-    void fetch("/api/rooms", { cache: "no-store" }).catch(() => {});
+    if (!window.location.hash)
+      void fetch("/api/rooms", { cache: "no-store" }).catch(() => {});
   }, []);
   function open(next: typeof panel) {
     setError("");
@@ -78,7 +83,7 @@ export default function Home() {
               action: "join",
               name,
             });
-      router.push(`/room/${room.code}`);
+      window.location.hash = room.code;
     } catch (error) {
       setError((error as Error).message);
     } finally {
@@ -103,86 +108,54 @@ export default function Home() {
             />
           </label>
         }
-      />
+      >
+        <button
+          className="icon-button"
+          aria-label="How to play"
+          title="How to play"
+          onClick={() => open("rules")}
+        >
+          <CircleHelp size={19} />
+        </button>
+      </TopNav>
       <main className="home-hub">
         <section className="hub-copy" aria-labelledby="home-title">
-          <h1 id="home-title">
-            Your word.
-            <br />
-            Against theirs.
-          </h1>
-          <p>Same word. Six guesses. Who gets it first?</p>
+          <h1 id="home-title">Play with friends</h1>
           <div className="hub-actions">
             <button className="button primary" onClick={() => open("create")}>
               <Plus size={19} />
-              Create a room
-              <ArrowRight size={19} />
+              Create room
             </button>
             <button className="button secondary" onClick={() => open("join")}>
               <Hash size={18} />
-              Join with code
+              Join room
             </button>
           </div>
+          <h2>Play solo</h2>
           <div className="hub-solo">
-            <Link href="/unlimited" aria-label="Play Wordle Unlimited">
-              Play solo
-              <ArrowUpRight size={17} />
-            </Link>
-            <Link href="/daily">
+            <Link className="button secondary" href="/daily">
+              <CalendarDays size={18} />
               Daily
-              <ArrowUpRight size={17} />
             </Link>
-            <button onClick={() => open("rules")}>
-              <CircleHelp size={17} />
-              How to play
-            </button>
+            <Link className="button secondary" href="/unlimited">
+              <Unlimited size={20} />
+              Unlimited
+            </Link>
           </div>
-          <p className="hub-formats">
-            1 vs 1 · 2 vs 2 · 1 vs all · Fast Fingers
-          </p>
         </section>
-        <section
-          className="match-preview"
-          aria-label="Illustrative match preview"
-          data-ui
-        >
-          <div className="preview-heading">
-            <h2>Match preview</h2>
-            <span>Round 2 / 5</span>
-          </div>
-          <div className="preview-score">
-            <span>
-              You
-              <strong>
-                3 <small>pts</small>
-              </strong>
-            </span>
-            <span className="preview-clock">01:28</span>
-            <span>
-              Rival
-              <strong>
-                2 <small>pts</small>
-              </strong>
-            </span>
-          </div>
-          <div
-            className="preview-grid"
-            aria-label="Example board, RALLY solved in three guesses"
-          >
-            {Array.from({ length: 6 }, (_, row) => (
-              <div className="tile-row" key={row}>
-                {Array.from({ length: 5 }, (_, col) => (
-                  <span
-                    key={col}
-                    className={`tile ${preview[row]?.marks[col] ?? ""}`}
-                  >
-                    {preview[row]?.word[col] ?? ""}
+        <div className="match-preview" aria-hidden="true">
+          <div className="preview-grid">
+            {preview.map(({ word, marks }) => (
+              <div className="tile-row" key={word}>
+                {marks.map((mark, col) => (
+                  <span key={col} className={`tile ${mark}`}>
+                    {word[col]}
                   </span>
                 ))}
               </div>
             ))}
           </div>
-        </section>
+        </div>
       </main>
       {panel && (
         <Modal
@@ -190,8 +163,8 @@ export default function Home() {
             panel === "rules"
               ? "How to play"
               : panel === "create"
-                ? "Create a room"
-                : "Join a room"
+                ? "Create room"
+                : "Join room"
           }
           close={() => !busy && setPanel(null)}
           wide={panel === "create"}
@@ -247,7 +220,6 @@ export default function Home() {
                   : panel === "create"
                     ? "Create room"
                     : "Join room"}
-                <ArrowRight size={18} />
               </button>
             </form>
           )}

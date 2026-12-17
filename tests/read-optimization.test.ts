@@ -149,3 +149,52 @@ test("a guess that starts from an out-of-date local copy still lands exactly onc
   });
   assert.equal(again.current!.solved.includes(id), true);
 });
+
+test("a newer board bypasses stale room data and retries a broken Redis read", async (t) => {
+  const { id, friend, room, code, key } = await pair();
+  const stale = (await read(key))!;
+  const answer = (JSON.parse(stale) as Room).rounds[0].answer;
+  const update = await roomAction(code, friend, {
+    action: "chat",
+    text: "ready",
+  });
+  const current = (await read(key))!;
+  rememberRoom(code, stale);
+  const commands: string[] = [];
+  const original = process.env;
+  process.env = {
+    ...original,
+    UPSTASH_REDIS_REST_URL: "https://redis.invalid",
+    UPSTASH_REDIS_REST_TOKEN: "fixture",
+  };
+  try {
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async (_url: string, init: RequestInit) => {
+        const args = JSON.parse(String(init.body));
+        commands.push(args[0]);
+        if (args[0] === "GET")
+          return Response.json(
+            commands.length === 1 ? {} : { result: current },
+          );
+        if (args[0] === "EVAL" && args[4] === current)
+          return Response.json({ result: [1] });
+        return Response.json({ result: [0, current] });
+      },
+    );
+    const saved = await roomAction(code, id, {
+      action: "guess",
+      word: answer,
+      round: 0,
+      matchId: room.matchId,
+      revision: update.revision,
+      requestId: randomUUID(),
+    });
+    assert.deepEqual(commands, ["GET", "GET", "EVAL"]);
+    assert.equal(saved.current?.guesses.length, 1);
+    assert.equal(saved.chat?.[0].text, "ready");
+  } finally {
+    process.env = original;
+  }
+});

@@ -128,7 +128,7 @@ export type Room = {
   revision: number;
   banned?: string[];
   banVotes?: Record<string, string[]>;
-  inviteToken?: string;
+  inviteToken?: string; // Legacy rooms only.
   ips?: Record<string, string>;
   bannedIps?: string[];
   spectators?: { id: string; name: string }[];
@@ -137,7 +137,7 @@ export type Room = {
 };
 export type PublicRoom = Omit<
   Room,
-  "rounds" | "race" | "ips" | "bannedIps" | "banned"
+  "rounds" | "race" | "ips" | "bannedIps" | "banned" | "inviteToken"
 > & {
   race?: PublicRace;
   me: string;

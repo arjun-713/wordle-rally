@@ -73,6 +73,10 @@ async function send<T>(args: (string | number)[]): Promise<T> {
     });
     if (response.status >= 500) throw new TransportError();
     json = await response.json();
+    // A broken REST response must not be cached as a missing room (404).
+    // Redis explicitly returns { result: null } for a missing key.
+    if (response.ok && !json.error && !("result" in json))
+      throw new TransportError();
   } catch {
     // Timeout, reset connection, gateway error or a truncated body.
     throw new TransportError();
@@ -145,9 +149,11 @@ export function forgetRoom(code: string) {
 }
 // The last room this instance read or wrote, for a mutation's starting point.
 // Never authoritative: a write only lands if this exact value is still current.
-export function recentRoom(code: string, maxAge = 30000): string | null {
+export function recentRoom(code: string): string | null {
   const entry = recentRooms.get(code);
-  return entry?.value && Date.now() - entry.at < maxAge ? entry.value : null;
+  return entry?.value && Date.now() - entry.at < ROOM_REUSE_MS()
+    ? entry.value
+    : null;
 }
 export function readRoomCached(
   code: string,

@@ -14,10 +14,7 @@ import {
   Share2,
   SkipForward,
   Trophy,
-  UserRound,
 } from "lucide-react";
-import { useRouter } from "next/navigation";
-import Link from "next/link";
 import { roomPollDelay } from "@/lib/room-polling";
 import {
   ApiError,
@@ -52,6 +49,7 @@ import { api, Modal, Rules, savedName, saveName } from "./shared";
 import { finalConfig, RoomConfigFields, sameConfig } from "./room-config";
 const ACTION_TIMEOUT_MS = 8000;
 const GUESS_TIMEOUT_MS = 7000;
+const GUESS_RECOVERY_MS = 1500;
 const POLL_TIMEOUT_MS = 8000;
 const ACTION_RETRY_DELAYS = [250, 750, 1500];
 const GUESS_RETRY_DELAYS = [300, 1000, 2000, 3000];
@@ -162,7 +160,7 @@ function formatTime(seconds: number) {
     .padStart(2, "0")}:${(seconds % 60).toString().padStart(2, "0")}`;
 }
 export default function RoomClient({ code }: { code: string }) {
-  const router = useRouter();
+  const [chatSlot, setChatSlot] = useState<HTMLDivElement | null>(null);
   const [room, setRoom] = useState<PublicRoom | null>(null);
   const [loading, setLoading] = useState(true);
   const [needsJoin, setNeedsJoin] = useState(false);
@@ -343,16 +341,19 @@ export default function RoomClient({ code }: { code: string }) {
     room?.current?.ended,
     room?.current?.startedAt,
   ]);
-  const freshRoom = useCallback(async () => {
-    const next = await api<PublicRoom>(
-      `/api/rooms/${code}?fresh=1`,
-      undefined,
-      undefined,
-      ACTION_TIMEOUT_MS,
-    );
-    apply(next);
-    return currentRef.current ?? next;
-  }, [code, apply]);
+  const freshRoom = useCallback(
+    async (timeout = ACTION_TIMEOUT_MS) => {
+      const next = await api<PublicRoom>(
+        `/api/rooms/${code}?fresh=1`,
+        undefined,
+        undefined,
+        timeout,
+      );
+      apply(next);
+      return currentRef.current ?? next;
+    },
+    [code, apply],
+  );
   async function sendGuess(data: Record<string, unknown>) {
     const word = String(data.word),
       round = Number(data.round),
@@ -365,14 +366,21 @@ export default function RoomClient({ code }: { code: string }) {
       // saved but its reply was lost, the server returns the saved board
       // instead of counting the guess twice, so resending is always safe.
       requestId = newRequestId(),
-      started = Date.now();
-    for (let attempt = 0; ; attempt++) {
+      deadline = Date.now() + GUESS_RETRY_WINDOW_MS;
+    const remaining = () => Math.max(0, deadline - Date.now());
+    for (let attempt = 0; remaining() > 0; attempt++) {
       try {
         const next = await api<PublicRoom>(
           `/api/rooms/${code}`,
-          { ...data, matchId, match, requestId },
+          {
+            ...data,
+            matchId,
+            match,
+            requestId,
+            revision: currentRef.current?.revision,
+          },
           undefined,
-          GUESS_TIMEOUT_MS,
+          Math.min(GUESS_TIMEOUT_MS, remaining()),
         );
         apply(next);
         setRecovering(false);
@@ -387,7 +395,9 @@ export default function RoomClient({ code }: { code: string }) {
         if (!transient) {
           // A definite answer (round over, match changed, already guessed):
           // adopt the saved state rather than retrying.
-          const fresh = await freshRoom().catch(() => null);
+          const fresh = await freshRoom(
+            Math.min(GUESS_RECOVERY_MS, remaining()),
+          ).catch(() => null);
           setRecovering(false);
           if (
             fresh &&
@@ -401,10 +411,15 @@ export default function RoomClient({ code }: { code: string }) {
         // Slow or dropped connection: keep the word on the board until it
         // lands, with no reload needed.
         setRecovering(true);
-        // The guess may have been saved with only its reply lost. If we seem
-        // to be online, check the saved board (one read) before resending.
-        if (navigator.onLine) {
-          const fresh = await freshRoom().catch(() => null);
+        // A lost response may hide a saved guess. Bound that check, and
+        // don't queue another read behind a known storage failure or conflict.
+        const retryDirectly =
+          error instanceof ApiError &&
+          (error.code === "STORAGE_SLOW" || error.code === "ROOM_BUSY");
+        if (!retryDirectly && navigator.onLine && remaining() > 0) {
+          const fresh = await freshRoom(
+            Math.min(GUESS_RECOVERY_MS, remaining()),
+          ).catch(() => null);
           if (
             fresh &&
             (hasGuess(fresh, word, round, attemptsBefore) ||
@@ -415,19 +430,21 @@ export default function RoomClient({ code }: { code: string }) {
             return fresh;
           }
         }
-        if (Date.now() - started > GUESS_RETRY_WINDOW_MS) {
-          setRecovering(false);
-          throw new ApiError(
-            "Couldn’t send your guess. Press Enter to try again.",
-            0,
-            "NETWORK_ERROR",
-          );
-        }
         await waitForNetwork(
-          GUESS_RETRY_DELAYS[Math.min(attempt, GUESS_RETRY_DELAYS.length - 1)],
+          Math.min(
+            remaining(),
+            GUESS_RETRY_DELAYS[
+              Math.min(attempt, GUESS_RETRY_DELAYS.length - 1)
+            ],
+          ),
         );
       }
     }
+    throw new ApiError(
+      "Couldn’t send your guess. Press Enter to try again.",
+      0,
+      "NETWORK_ERROR",
+    );
   }
   // Chat is separate from game actions: it never marks the board busy or
   // pauses polling, so a message can't hold up a guess. Returns an error
@@ -547,8 +564,7 @@ export default function RoomClient({ code }: { code: string }) {
     me?.active
   );
   async function copy(link = false) {
-    const invite = room?.inviteToken ?? code;
-    const value = link ? `${location.origin}/room/${invite}` : code;
+    const value = link ? `${location.origin}/#${code}` : code;
     try {
       await navigator.clipboard.writeText(value);
       setCopied(link ? "link" : "code");
@@ -564,7 +580,7 @@ export default function RoomClient({ code }: { code: string }) {
   }
   async function leave() {
     const next = await action({ action: "leave" });
-    if (next) router.push("/");
+    if (next) window.location.replace("/");
   }
   const sorted = room
     ? [...room.players].sort((a, b) => b.score - a.score)
@@ -593,11 +609,11 @@ export default function RoomClient({ code }: { code: string }) {
     room?.config.mode === "teams"
       ? overallTeams[0] === overallTeams[1]
         ? "A tied championship!"
-        : `${overallTeams[0] > overallTeams[1] ? "Green" : "Gold"} team takes the title!`
+        : `${overallTeams[0] > overallTeams[1] ? "Green" : "Gold"} wins!`
       : overallTop === 0
         ? "No points awarded"
         : overallWinners.length === 1
-          ? `${overallWinners[0].name} takes the title!`
+          ? `${overallWinners[0].name} wins!`
           : "A shared championship!";
   const topScore = sorted[0]?.score ?? 0;
   const winners = sorted.filter((p) => p.score === topScore);
@@ -605,7 +621,7 @@ export default function RoomClient({ code }: { code: string }) {
     room?.config.mode === "teams"
       ? teamScores[0] === teamScores[1]
         ? "The teams are tied!"
-        : `${teamName(teamScores[0] > teamScores[1] ? 0 : 1)} team wins!`
+        : `${teamName(teamScores[0] > teamScores[1] ? 0 : 1)} wins!`
       : winners.length === 1
         ? `${winners[0].name} wins!`
         : topScore === 0
@@ -665,7 +681,7 @@ export default function RoomClient({ code }: { code: string }) {
           !removed &&
           (room.players.some((p) => p.id === room.me && p.active) ||
             room.spectators?.some((s) => s.id === room.me)) && (
-            <RoomChat room={room} onSend={sendChat} />
+            <RoomChat slot={chatSlot} room={room} onSend={sendChat} />
           )}
         {room && (
           <button
@@ -678,622 +694,606 @@ export default function RoomClient({ code }: { code: string }) {
           </button>
         )}
       </TopNav>
-      <main
-        className={
-          room?.status === "lobby" || !room
-            ? "room-main"
-            : "play-main multiplayer-main"
-        }
-      >
-        {loading ? (
-          <div className="game-loading" role="status">
-            <LoaderCircle className="spinner" size={22} />
-            <h1>Opening room</h1>
-            <span>{code}</span>
-          </div>
-        ) : removed ? (
-          <section className="join-gate">
-            <h1>You were removed</h1>
-            <p>Room {code}</p>
-            <Link href="/" className="button primary">
-              Home
-              <ArrowRight size={18} />
-            </Link>
-          </section>
-        ) : !room ? (
-          <section className="join-gate">
-            <h1>{needsJoin ? "Join the room" : "Room unavailable"}</h1>
-            <p>{needsJoin ? `Room ${code}` : error}</p>
-            {needsJoin && (
-              <form onSubmit={join} className="setup-form">
-                <label>
-                  Your name
-                  <input
-                    value={name}
-                    onChange={(event) => setName(event.target.value)}
-                    maxLength={20}
-                    autoComplete="nickname"
-                    required
-                  />
-                </label>
-                {error && (
-                  <p role="alert" className="error-message">
-                    {error}
-                  </p>
-                )}
-                <button className="button primary" disabled={busy}>
-                  {busy ? "Joining…" : "Join room"}
-                  <ArrowRight size={18} />
-                </button>
-                <button
-                  className="button secondary"
-                  disabled={busy}
-                  onClick={() =>
-                    void action({
-                      action: "spectate",
-                      ...(name ? { name } : {}),
-                      match: 0,
-                    })
-                  }
-                >
-                  Just watch
-                </button>
-              </form>
-            )}
-            <Link href="/" className="text-button">
-              Home
-            </Link>
-          </section>
-        ) : !me?.active && !spectator ? (
-          <section className="join-gate">
-            <h1>You’re out of this match</h1>
-            <p>Room {room.code}</p>
-            <Link href="/" className="button primary">
-              Home
-              <ArrowRight size={18} />
-            </Link>
-          </section>
-        ) : (
-          <>
-            {error && (
-              <div className="game-error" role="alert">
-                {error}
-              </div>
-            )}
-            {recovering ? (
-              <div className="game-error reconnecting" role="status">
-                <span>Slow connection — retrying…</span>
-              </div>
-            ) : network ? (
-              <div className="game-error reconnecting" role="status">
-                <span>Reconnecting… your board is saved.</span>
-                <button onClick={() => polling.current?.sync()}>
-                  Retry connection
-                </button>
-              </div>
-            ) : null}
-            {room.status === "lobby" ? (
-              <section className="lobby" aria-label="Room lobby">
-                <div className="lobby-title">
-                  <h1>
-                    {(room.match ?? 0) > 0
-                      ? `Match ${(room.match ?? 0) + 1} lobby`
-                      : "Room open"}
-                  </h1>
-                  <span>{MODES[room.config.mode].label}</span>
-                </div>
-                {championship && (room.match ?? 0) > 0 && (
-                  <ChampionshipTrack room={room} />
-                )}
-                <div className="lobby-code">
-                  <span>Share this code</span>
-                  <button
-                    className="code-copy"
-                    onClick={() => void copy()}
-                    aria-label={`Copy room code ${room.code}`}
-                  >
-                    {room.code}
-                    <Copy size={22} />
-                  </button>
-                  <button
-                    className="text-button"
-                    onClick={() => void copy(true)}
-                  >
-                    <Link2 size={17} />
-                    {copied === "link" ? "Link copied" : "Copy link"}
-                  </button>
-                  <span className="sr-only" role="status">
-                    {copied === "code" ? "Room code copied" : ""}
-                  </span>
-                </div>
-                <div className="lobby-rules">
-                  <span>
-                    {room.config.rounds}{" "}
-                    {room.config.mode === "race" ? "words" : "rounds"}
-                  </span>
-                  <span>
-                    {room.config.mode === "race"
-                      ? "Any order"
-                      : room.config.seconds === 0
-                        ? "No timer"
-                        : room.config.seconds < 120
-                          ? `${room.config.seconds}s timer`
-                          : `${room.config.seconds / 60} min timer`}
-                  </span>
-                  <span>
-                    {room.config.scoring === "bonus"
-                      ? "Bonus scoring"
-                      : "Classic scoring"}
-                  </span>
-                  <span className="lobby-difficulty">
-                    {room.config.difficulty ?? "mixed"} words
-                  </span>
-                  {championship && <span>{room.config.matches} matches</span>}
-                  {room.config.autoAdvance && <span>Auto-advance</span>}
-                </div>
-                {host && (room.match ?? 0) === 0 && (
-                  <button
-                    className="text-button lobby-edit"
-                    disabled={busy}
-                    onClick={() => {
-                      setError("");
-                      setSettings({ ...room.config });
-                    }}
-                  >
-                    <Settings2 size={16} />
-                    Edit settings
-                  </button>
-                )}
-                {settings && (
-                  <Modal
-                    title="Room settings"
-                    close={() => {
-                      if (busy) return;
-                      setSettings(null);
-                      setError("");
-                    }}
-                    wide
-                  >
-                    <form
-                      className="setup-form"
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        void action({
-                          action: "configure",
-                          config: finalConfig(settings),
-                        }).then((next) => {
-                          if (next) setSettings(null);
-                        });
-                      }}
-                    >
-                      <RoomConfigFields
-                        value={settings}
-                        onChange={setSettings}
-                        minPlayers={room.players.length}
-                      />
-                      {error && (
-                        <p className="error-message" role="alert">
-                          {error}
-                        </p>
-                      )}
-                      <button className="button primary full" disabled={busy}>
-                        {busy ? "Saving…" : "Save settings"}
-                      </button>
-                    </form>
-                  </Modal>
-                )}
-                <div className="lobby-roster-heading">
-                  <h2>Players</h2>
-                  <span>
-                    {room.players.filter((player) => player.active).length}/
-                    {room.config.players}
-                  </span>
-                </div>
-                <ul className="lobby-roster">
-                  {Array.from({ length: room.config.players }, (_, index) => {
-                    const player = room.players[index];
-                    return (
-                      <li key={player?.id ?? `seat-${index}`}>
-                        {player ? (
-                          <>
-                            <PlayerAvatar player={player} index={index} />
-                            <div>
-                              <strong>
-                                {player.name}
-                                {player.id === room.me && <small> · you</small>}
-                              </strong>
-                              <span>
-                                {!player.active
-                                  ? "Left"
-                                  : room.config.mode === "teams"
-                                    ? `${teamName(player.team)} team`
-                                    : "Joined"}
-                              </span>
-                            </div>
-                            {player.id === room.host && (
-                              <span className="host-label">
-                                <Crown size={15} />
-                                Host
-                              </span>
-                            )}
-                            {kickVotes(room, player.id).votes > 0 &&
-                              player.active && (
-                                <button
-                                  className="kick-chip"
-                                  disabled={!canManage(room, player)}
-                                  onClick={() => setManaging(player)}
-                                >
-                                  Kick {kickVotes(room, player.id).votes}/
-                                  {kickVotes(room, player.id).needed}
-                                </button>
-                              )}
-                            {canManage(room, player) && (
-                              <button
-                                className="icon-button standing-menu"
-                                aria-label={`Manage ${player.name}`}
-                                onClick={() => setManaging(player)}
-                              >
-                                <Ellipsis size={18} />
-                              </button>
-                            )}
-                          </>
-                        ) : (
-                          <>
-                            <span className="avatar empty-avatar">
-                              <UserRound size={18} />
-                            </span>
-                            <span className="empty-seat">Open seat</span>
-                          </>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-                {room.config.mode === "teams" && me && (
-                  <div className="team-picker">
-                    <span>Your team</span>
-                    <div className="segmented">
-                      {[0, 1].map((team) => (
-                        <button
-                          key={team}
-                          aria-pressed={me.team === team}
-                          disabled={
-                            busy || me.team === team || (room.match ?? 0) > 0
-                          }
-                          onClick={() => void action({ action: "team", team })}
-                        >
-                          {team === 0 ? "Green" : "Gold"}
-                          {me.team === team && <Check size={15} />}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                <div className="lobby-start">
-                  {blockedChampionship ? (
-                    <>
-                      <p>A player left, so this championship is over.</p>
-                      <Link href="/" className="button primary">
-                        New room
-                        <ArrowRight size={18} />
-                      </Link>
-                    </>
-                  ) : host ? (
-                    <>
-                      <button
-                        className="button primary"
-                        disabled={
-                          busy ||
-                          room.players.length !== room.config.players ||
-                          room.players.some((player) => !player.active)
-                        }
-                        onClick={() =>
-                          void action({
-                            action: "start",
-                            match: room.match ?? 0,
-                          })
-                        }
-                      >
-                        {busy ? "Starting…" : "Start the match"}
-                        <ArrowRight size={18} />
-                      </button>
-                      {room.players.length < room.config.players && (
-                        <p>
-                          Waiting for{" "}
-                          {room.config.players - room.players.length} more…
-                        </p>
-                      )}
-                    </>
-                  ) : (
-                    <p className="waiting-host">
-                      Waiting for{" "}
-                      {room.players.find((player) => player.id === room.host)
-                        ?.name ?? "the host"}{" "}
-                      to start.
+      <div className="room-workspace">
+        <main
+          className={
+            room?.status === "lobby" || !room
+              ? "room-main"
+              : "play-main multiplayer-main"
+          }
+        >
+          {loading ? (
+            <div className="game-loading" role="status">
+              <LoaderCircle className="spinner" size={22} />
+              <h1>Opening room</h1>
+              <span>{code}</span>
+            </div>
+          ) : removed ? (
+            <section className="join-gate">
+              <h1>You were removed</h1>
+              <p>Room {code}</p>
+              <a href="/" className="button primary">
+                Home
+                <ArrowRight size={18} />
+              </a>
+            </section>
+          ) : !room ? (
+            <section className="join-gate">
+              <h1>{needsJoin ? "Join the room" : "Room unavailable"}</h1>
+              <p>{needsJoin ? `Room ${code}` : error}</p>
+              {needsJoin && (
+                <form onSubmit={join} className="setup-form">
+                  <label>
+                    Your name
+                    <input
+                      value={name}
+                      onChange={(event) => setName(event.target.value)}
+                      maxLength={20}
+                      autoComplete="nickname"
+                      required
+                    />
+                  </label>
+                  {error && (
+                    <p role="alert" className="error-message">
+                      {error}
                     </p>
                   )}
+                  <button className="button primary" disabled={busy}>
+                    {busy ? "Joining…" : "Join room"}
+                    <ArrowRight size={18} />
+                  </button>
+                  <button
+                    className="button secondary"
+                    disabled={busy}
+                    onClick={() =>
+                      void action({
+                        action: "spectate",
+                        ...(name ? { name } : {}),
+                        match: 0,
+                      })
+                    }
+                  >
+                    Just watch
+                  </button>
+                </form>
+              )}
+              <a href="/" className="text-button">
+                Home
+              </a>
+            </section>
+          ) : !me?.active && !spectator ? (
+            <section className="join-gate">
+              <h1>You’re out of this match</h1>
+              <p>Room {room.code}</p>
+              <a href="/" className="button primary">
+                Home
+                <ArrowRight size={18} />
+              </a>
+            </section>
+          ) : (
+            <>
+              {error && (
+                <div className="game-error" role="alert">
+                  {error}
                 </div>
-              </section>
-            ) : (
-              <section
-                className="game-stage multiplayer-stage"
-                aria-label="Multiplayer round"
-              >
-                <div className="game-context">
-                  <div>
-                    <h1>{MODES[room.config.mode].label}</h1>
-                    {spectator && (
-                      <span className="context-meta">Spectating</span>
-                    )}
-                    {championship && (
-                      <button
-                        className="context-meta series-chip"
-                        aria-haspopup="dialog"
-                        onClick={() => setShowSeries(true)}
-                      >
-                        <Trophy size={13} aria-hidden="true" />
-                        {seriesLabel(room)}
-                      </button>
+              )}
+              {recovering ? (
+                <div className="game-error reconnecting" role="status">
+                  <span>Slow connection — retrying…</span>
+                </div>
+              ) : network ? (
+                <div className="game-error reconnecting" role="status">
+                  <span>Reconnecting… your board is saved.</span>
+                  <button onClick={() => polling.current?.sync()}>
+                    Retry connection
+                  </button>
+                </div>
+              ) : null}
+              {room.status === "lobby" ? (
+                <section className="lobby" aria-label="Room lobby">
+                  <div className="lobby-title">
+                    <h1>
+                      {(room.match ?? 0) > 0
+                        ? `Match ${(room.match ?? 0) + 1} lobby`
+                        : MODES[room.config.mode].label}
+                    </h1>
+                    {(room.match ?? 0) > 0 && (
+                      <span>{MODES[room.config.mode].label}</span>
                     )}
                   </div>
-                  <div>
-                    <span
-                      className={`connection-quality ${network ? "poor" : ""}`}
-                    >
-                      {network ? "Poor connection" : "Live"}
-                    </span>
+                  {championship && (room.match ?? 0) > 0 && (
+                    <ChampionshipTrack room={room} />
+                  )}
+                  <div className="lobby-code">
                     <button
-                      className="text-button compact-room-code"
-                      onClick={() => void copy(true)}
-                      aria-label="Copy invite link"
+                      className="code-copy"
+                      onClick={() => void copy()}
+                      aria-label={`Copy room code ${room.code}`}
                     >
                       {room.code}
-                      <Link2 size={15} />
+                      <Copy size={22} />
                     </button>
                     <button
-                      className="icon-button"
-                      aria-label="How to play"
-                      onClick={() => setShowRules(true)}
+                      className="text-button"
+                      onClick={() => void copy(true)}
                     >
-                      <CircleHelp size={19} />
+                      <Link2 size={17} />
+                      {copied === "link" ? "Link copied" : "Copy link"}
                     </button>
+                    <span className="sr-only" role="status">
+                      {copied === "code" ? "Room code copied" : ""}
+                    </span>
                   </div>
-                </div>
-                {room.config.mode === "race" && room.race ? (
-                  <RacePlay
-                    key={room.matchId}
-                    room={room}
-                    busy={busy}
-                    network={network}
-                    blocked={showRules || confirmLeave || !!managing}
-                    onAction={action}
-                    onError={setError}
-                    onManage={setManaging}
-                    onShare={shareResult}
-                  />
-                ) : room.status === "finished" ? (
-                  <>
-                    <FinalLeaderboard
-                      room={room}
-                      title={championshipFinal ? championText : winnerText}
-                      championship={championshipFinal}
-                      matches={room.matches ?? []}
-                    >
-                      {host ? (
-                        championship && moreMatches ? (
-                          <button
-                            className="button primary"
-                            disabled={
-                              busy ||
-                              room.players.some((player) => !player.active)
-                            }
-                            onClick={() =>
-                              void action({
-                                action: "nextMatch",
-                                match: room.match ?? 0,
-                              })
-                            }
-                          >
-                            Start match {(room.match ?? 0) + 2}
-                            <ArrowRight size={18} />
-                          </button>
-                        ) : (
-                          <button
-                            className="button primary"
-                            disabled={busy}
-                            onClick={() => void action({ action: "replay" })}
-                          >
-                            Rematch
-                            <ArrowRight size={18} />
-                          </button>
-                        )
-                      ) : (
-                        <span className="waiting-host">
-                          Waiting for the host…
-                        </span>
-                      )}
+                  <div className="lobby-rules">
+                    <span>
+                      {room.config.rounds}{" "}
+                      {room.config.mode === "race" ? "words" : "rounds"}
+                    </span>
+                    <span>
+                      {room.config.mode === "race"
+                        ? "Any order"
+                        : room.config.seconds === 0
+                          ? "No timer"
+                          : room.config.seconds < 120
+                            ? `${room.config.seconds}s timer`
+                            : `${room.config.seconds / 60} min timer`}
+                    </span>
+                    <span>
+                      {room.config.scoring === "bonus" ? "Bonus" : "Classic"}
+                    </span>
+                    <span className="lobby-difficulty">
+                      {room.config.difficulty ?? "mixed"}
+                    </span>
+                    {championship && <span>{room.config.matches} matches</span>}
+                    {room.config.autoAdvance && <span>Auto-advance</span>}
+                    {host && (room.match ?? 0) === 0 && (
                       <button
-                        className="button secondary"
-                        onClick={shareResult}
+                        className="icon-button lobby-edit"
+                        title="Room settings"
+                        disabled={busy}
+                        onClick={() => {
+                          setError("");
+                          setSettings({ ...room.config });
+                        }}
                       >
-                        <Share2 size={17} />
-                        Share
+                        <Settings2 size={16} />
+                        <span className="sr-only">Edit settings</span>
                       </button>
-                    </FinalLeaderboard>
-                    {championship && <ChampionshipTrack room={room} />}
-                    <details className="match-details">
-                      <summary>
-                        {championship ? "Matches & rounds" : "Rounds"}
-                      </summary>
-                      <MatchBreakdown rounds={room.results} />
-                      {championship && <ChampionshipStandings room={room} />}
-                    </details>
-                  </>
-                ) : (
-                  <div className="match-layout">
-                    <div className="play-column">
-                      <div className="round-bar">
-                        <span className="round-label">
-                          Round <strong>{room.round + 1}</strong>/
-                          {room.config.rounds}
-                        </span>
-                        <strong
-                          className={`match-clock ${
-                            !roundDone &&
-                            room.config.seconds !== 0 &&
-                            seconds <= 10
-                              ? "urgent"
-                              : ""
-                          }`}
-                          role="timer"
-                          aria-label={
-                            roundDone
-                              ? "Round complete"
-                              : room.config.seconds === 0
-                                ? "No time limit"
-                                : "Time remaining"
-                          }
-                        >
-                          {current?.ended
-                            ? "Done"
-                            : room.config.seconds === 0
-                              ? "∞"
-                              : formatTime(seconds)}
-                        </strong>
-                        {!current?.ended && me?.active ? (
-                          <button
-                            className="text-button skip-vote"
-                            disabled={
-                              busy ||
-                              network ||
-                              !!current?.skipVotes?.includes(room.me)
-                            }
-                            onClick={() =>
-                              void action({
-                                action: "voteSkip",
-                                match: room.match ?? 0,
-                                matchId: room.matchId,
-                              })
-                            }
-                          >
-                            <SkipForward size={15} />
-                            Skip{" "}
-                            {current?.skipVotes?.length
-                              ? `${current.skipVotes.length}/${skipNeeded}`
-                              : "round"}
-                          </button>
-                        ) : (
-                          <span className="skip-vote" aria-hidden="true" />
-                        )}
-                      </div>
-                      <div
-                        className="game-status"
-                        role="status"
-                        aria-live="polite"
+                    )}
+                  </div>
+                  {settings && (
+                    <Modal
+                      title="Room settings"
+                      close={() => {
+                        if (busy) return;
+                        setSettings(null);
+                        setError("");
+                      }}
+                      wide
+                    >
+                      <form
+                        className="setup-form"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void action({
+                            action: "configure",
+                            config: finalConfig(settings),
+                          }).then((next) => {
+                            if (next) setSettings(null);
+                          });
+                        }}
                       >
-                        {current?.ended ? (
-                          "Round complete"
-                        ) : spectator ? (
-                          "Spectating"
-                        ) : solved ? (
-                          `Solved in ${current?.guesses.length}/6 · +${earned} ${earned === 1 ? "point" : "points"}`
-                        ) : exhausted ? (
-                          "Out of guesses · others still playing"
-                        ) : room.config.seconds !== 0 && seconds === 0 ? (
-                          "Time’s up"
-                        ) : busy ? (
-                          "Checking…"
-                        ) : current?.firstSolve ? (
-                          `${room.players.find((p) => p.id === current.firstSolve)?.name ?? "A player"} solved it first`
-                        ) : (
-                          <span className="sr-only">
-                            Your turn. Six guesses.
+                        <RoomConfigFields
+                          value={settings}
+                          onChange={setSettings}
+                          minPlayers={room.players.length}
+                        />
+                        {error && (
+                          <p className="error-message" role="alert">
+                            {error}
+                          </p>
+                        )}
+                        <button className="button primary full" disabled={busy}>
+                          {busy ? "Saving…" : "Save settings"}
+                        </button>
+                      </form>
+                    </Modal>
+                  )}
+                  <div className="lobby-roster-heading">
+                    <h2>Players</h2>
+                    <span>
+                      {room.players.filter((player) => player.active).length}/
+                      {room.config.players}
+                    </span>
+                  </div>
+                  <ul className="lobby-roster">
+                    {room.players.map((player, index) => (
+                      <li key={player.id}>
+                        <PlayerAvatar player={player} index={index} />
+                        <div>
+                          <strong>
+                            {player.name}
+                            {player.id === room.me && <small> · you</small>}
+                          </strong>
+                          <span>
+                            {!player.active
+                              ? "Left"
+                              : room.config.mode === "teams"
+                                ? `${teamName(player.team)} team`
+                                : null}
+                          </span>
+                        </div>
+                        {player.id === room.host && (
+                          <span className="host-label">
+                            <Crown size={15} />
+                            Host
                           </span>
                         )}
+                        {kickVotes(room, player.id).votes > 0 &&
+                          player.active && (
+                            <button
+                              className="kick-chip"
+                              disabled={!canManage(room, player)}
+                              onClick={() => setManaging(player)}
+                            >
+                              Kick {kickVotes(room, player.id).votes}/
+                              {kickVotes(room, player.id).needed}
+                            </button>
+                          )}
+                        {canManage(room, player) && (
+                          <button
+                            className="icon-button standing-menu"
+                            aria-label={`Manage ${player.name}`}
+                            onClick={() => setManaging(player)}
+                          >
+                            <Ellipsis size={18} />
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                  {room.config.mode === "teams" && me && (
+                    <div className="team-picker">
+                      <span>Your team</span>
+                      <div className="segmented">
+                        {[0, 1].map((team) => (
+                          <button
+                            key={team}
+                            aria-pressed={me.team === team}
+                            disabled={
+                              busy || me.team === team || (room.match ?? 0) > 0
+                            }
+                            onClick={() =>
+                              void action({ action: "team", team })
+                            }
+                          >
+                            {team === 0 ? "Green" : "Gold"}
+                            {me.team === team && <Check size={15} />}
+                          </button>
+                        ))}
                       </div>
-                      {countdown > 0 && (
-                        <div className="round-countdown" role="status">
-                          <span>Round {room.round + 1}</span>
-                          <strong key={countdown}>{countdown}</strong>
-                        </div>
-                      )}
-                      <WordPlay
-                        key={`${room.match ?? 0}:${room.round}`}
-                        guesses={current?.guesses ?? []}
-                        playable={
-                          playable &&
-                          !showRules &&
-                          !showSeries &&
-                          !confirmLeave &&
-                          !managing
-                        }
-                        busy={busy}
-                        showLetters={!roundDone && !spectator}
-                        onError={setError}
-                        onGuess={async (word) =>
-                          !!(await action({
-                            action: "guess",
-                            matchId: room.matchId,
-                            word,
-                            round: room.round,
-                            match: room.match ?? 0,
-                          }))
-                        }
-                      />
-                      {roundDone && (
-                        <section
-                          className="result-panel"
-                          aria-label="Round result"
+                    </div>
+                  )}
+                  <div className="lobby-start">
+                    {blockedChampionship ? (
+                      <>
+                        <p>A player left, so this championship is over.</p>
+                        <a href="/" className="button primary">
+                          New room
+                          <ArrowRight size={18} />
+                        </a>
+                      </>
+                    ) : host ? (
+                      <>
+                        <button
+                          className="button primary"
+                          disabled={
+                            busy ||
+                            room.players.length !== room.config.players ||
+                            room.players.some((player) => !player.active)
+                          }
+                          onClick={() =>
+                            void action({
+                              action: "start",
+                              match: room.match ?? 0,
+                            })
+                          }
                         >
-                          <div className="result-word">
-                            <span>The word</span>
-                            <h2>{current?.answer?.toUpperCase()}</h2>
-                            <span>
-                              {solved
-                                ? `+${earned} ${earned === 1 ? "point" : "points"}`
-                                : "No points"}
-                            </span>
-                          </div>
-                          <div className="result-actions">
-                            {host ? (
-                              <button
-                                className="button primary"
-                                disabled={busy}
-                                onClick={() =>
-                                  void action({
-                                    action: "next",
-                                    round: room.round,
-                                    match: room.match ?? 0,
-                                    matchId: room.matchId,
-                                  })
-                                }
-                              >
-                                Next round
-                                <ArrowRight size={18} />
-                              </button>
-                            ) : (
-                              <span className="waiting-host">
-                                {room.config.autoAdvance
-                                  ? "Next round coming up…"
-                                  : "Waiting for the host…"}
-                              </span>
-                            )}
-                          </div>
-                          <details className="match-details">
-                            <summary>Rounds</summary>
-                            <MatchBreakdown rounds={room.results} />
-                          </details>
-                        </section>
+                          {busy ? "Starting…" : "Start match"}
+                          <ArrowRight size={18} />
+                        </button>
+                        {room.players.length < room.config.players && (
+                          <p>
+                            Waiting for{" "}
+                            {room.config.players - room.players.length} more…
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <p className="waiting-host">Waiting for host</p>
+                    )}
+                  </div>
+                </section>
+              ) : (
+                <section
+                  className="game-stage multiplayer-stage"
+                  aria-label="Multiplayer round"
+                >
+                  <div className="game-context">
+                    <div>
+                      <h1>{MODES[room.config.mode].label}</h1>
+                      {spectator && (
+                        <span className="context-meta">Spectating</span>
+                      )}
+                      {championship && (
+                        <button
+                          className="context-meta series-chip"
+                          aria-haspopup="dialog"
+                          onClick={() => setShowSeries(true)}
+                        >
+                          <Trophy size={13} aria-hidden="true" />
+                          {seriesLabel(room)}
+                        </button>
                       )}
                     </div>
-                    <Standings room={room} onManage={setManaging} />
+                    <div>
+                      <span
+                        className={`connection-quality ${network ? "poor" : ""}`}
+                      >
+                        {network ? "Poor connection" : "Live"}
+                      </span>
+                      <button
+                        className="text-button compact-room-code"
+                        onClick={() => void copy(true)}
+                        aria-label="Copy invite link"
+                      >
+                        {room.code}
+                        <Link2 size={15} />
+                      </button>
+                      <button
+                        className="icon-button"
+                        aria-label="How to play"
+                        onClick={() => setShowRules(true)}
+                      >
+                        <CircleHelp size={19} />
+                      </button>
+                    </div>
                   </div>
-                )}
-              </section>
-            )}
-          </>
-        )}
-      </main>
+                  {room.config.mode === "race" && room.race ? (
+                    <RacePlay
+                      key={room.matchId}
+                      room={room}
+                      busy={busy}
+                      network={network}
+                      blocked={showRules || confirmLeave || !!managing}
+                      onAction={action}
+                      onError={setError}
+                      onManage={setManaging}
+                      onShare={shareResult}
+                    />
+                  ) : room.status === "finished" ? (
+                    <>
+                      <FinalLeaderboard
+                        room={room}
+                        title={championshipFinal ? championText : winnerText}
+                        championship={championshipFinal}
+                        matches={room.matches ?? []}
+                      >
+                        {host ? (
+                          championship && moreMatches ? (
+                            <button
+                              className="button primary"
+                              disabled={
+                                busy ||
+                                room.players.some((player) => !player.active)
+                              }
+                              onClick={() =>
+                                void action({
+                                  action: "nextMatch",
+                                  match: room.match ?? 0,
+                                })
+                              }
+                            >
+                              Start match {(room.match ?? 0) + 2}
+                              <ArrowRight size={18} />
+                            </button>
+                          ) : (
+                            <button
+                              className="button primary"
+                              disabled={busy}
+                              onClick={() => void action({ action: "replay" })}
+                            >
+                              Rematch
+                              <ArrowRight size={18} />
+                            </button>
+                          )
+                        ) : (
+                          <span className="waiting-host">Waiting for host</span>
+                        )}
+                        <button
+                          className="button secondary"
+                          onClick={shareResult}
+                        >
+                          <Share2 size={17} />
+                          Share
+                        </button>
+                      </FinalLeaderboard>
+                      <details className="match-details">
+                        <summary>
+                          {championship ? "Matches & rounds" : "Rounds"}
+                        </summary>
+                        {championship && <ChampionshipTrack room={room} />}
+                        <MatchBreakdown rounds={room.results} />
+                        {championship && <ChampionshipStandings room={room} />}
+                      </details>
+                    </>
+                  ) : (
+                    <div className="match-layout">
+                      <div className="play-column">
+                        <div className="round-bar">
+                          <span className="round-label">
+                            Round <strong>{room.round + 1}</strong>/
+                            {room.config.rounds}
+                          </span>
+                          <strong
+                            className={`match-clock ${
+                              !roundDone &&
+                              room.config.seconds !== 0 &&
+                              seconds <= 10
+                                ? "urgent"
+                                : ""
+                            }`}
+                            role="timer"
+                            aria-label={
+                              roundDone
+                                ? "Round complete"
+                                : room.config.seconds === 0
+                                  ? "No time limit"
+                                  : "Time remaining"
+                            }
+                          >
+                            {current?.ended
+                              ? "Done"
+                              : room.config.seconds === 0
+                                ? "∞"
+                                : formatTime(seconds)}
+                          </strong>
+                          {!current?.ended && me?.active ? (
+                            <button
+                              className="text-button skip-vote"
+                              disabled={
+                                busy ||
+                                network ||
+                                !!current?.skipVotes?.includes(room.me)
+                              }
+                              onClick={() =>
+                                void action({
+                                  action: "voteSkip",
+                                  match: room.match ?? 0,
+                                  matchId: room.matchId,
+                                })
+                              }
+                            >
+                              <SkipForward size={15} />
+                              Skip{" "}
+                              {current?.skipVotes?.length
+                                ? `${current.skipVotes.length}/${skipNeeded}`
+                                : "round"}
+                            </button>
+                          ) : (
+                            <span className="skip-vote" aria-hidden="true" />
+                          )}
+                        </div>
+                        <div
+                          className="game-status"
+                          role="status"
+                          aria-live="polite"
+                        >
+                          {current?.ended ? (
+                            "Round complete"
+                          ) : spectator ? (
+                            "Spectating"
+                          ) : solved ? (
+                            `Solved in ${current?.guesses.length}/6 · +${earned} ${earned === 1 ? "point" : "points"}`
+                          ) : exhausted ? (
+                            "Out of guesses"
+                          ) : room.config.seconds !== 0 && seconds === 0 ? (
+                            "Time’s up"
+                          ) : busy ? (
+                            "Checking…"
+                          ) : current?.firstSolve ? (
+                            `${room.players.find((p) => p.id === current.firstSolve)?.name ?? "A player"} solved it first`
+                          ) : (
+                            <span className="sr-only">
+                              Your turn. Six guesses.
+                            </span>
+                          )}
+                        </div>
+                        {countdown > 0 && (
+                          <div className="round-countdown" role="status">
+                            <span>Round {room.round + 1}</span>
+                            <strong key={countdown}>{countdown}</strong>
+                          </div>
+                        )}
+                        <WordPlay
+                          key={`${room.match ?? 0}:${room.round}`}
+                          guesses={current?.guesses ?? []}
+                          playable={
+                            playable &&
+                            !showRules &&
+                            !showSeries &&
+                            !confirmLeave &&
+                            !managing
+                          }
+                          busy={busy}
+                          showLetters={!roundDone && !spectator}
+                          onError={setError}
+                          onGuess={async (word) =>
+                            !!(await action({
+                              action: "guess",
+                              matchId: room.matchId,
+                              word,
+                              round: room.round,
+                              match: room.match ?? 0,
+                            }))
+                          }
+                        />
+                        {roundDone && (
+                          <section
+                            className="result-panel"
+                            aria-label="Round result"
+                          >
+                            <div className="result-word">
+                              <span>The word</span>
+                              <h2>{current?.answer?.toUpperCase()}</h2>
+                              <span>
+                                {solved
+                                  ? `+${earned} ${earned === 1 ? "point" : "points"}`
+                                  : "No points"}
+                              </span>
+                            </div>
+                            <div className="result-actions">
+                              {host ? (
+                                <button
+                                  className="button primary"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void action({
+                                      action: "next",
+                                      round: room.round,
+                                      match: room.match ?? 0,
+                                      matchId: room.matchId,
+                                    })
+                                  }
+                                >
+                                  Next round
+                                  <ArrowRight size={18} />
+                                </button>
+                              ) : (
+                                <span className="waiting-host">
+                                  {room.config.autoAdvance
+                                    ? "Next round coming up…"
+                                    : "Waiting for host"}
+                                </span>
+                              )}
+                            </div>
+                            <details className="match-details">
+                              <summary>Rounds</summary>
+                              <MatchBreakdown rounds={room.results} />
+                            </details>
+                          </section>
+                        )}
+                      </div>
+                      <Standings room={room} onManage={setManaging} />
+                    </div>
+                  )}
+                </section>
+              )}
+            </>
+          )}
+        </main>
+        <div className="chat-slot" ref={setChatSlot} />
+      </div>
       {showRules && (
         <Modal title="How to play" close={() => setShowRules(false)}>
           <Rules />

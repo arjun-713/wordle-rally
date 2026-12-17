@@ -231,112 +231,46 @@ input {
 .full {
   width: 100%;
 }
+
 .home-hub {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 64px;
+  grid-template-columns: minmax(0, 400px) auto;
+  justify-content: center;
   align-items: center;
+  gap: clamp(48px, 9vw, 144px);
   min-height: calc(100dvh - 76px);
-  padding-block: 32px 52px;
+  padding: 32px 0 72px;
 }
 .hub-copy h1 {
-  font-size: clamp(48px, 5.7vw, 78px);
-  font-weight: 800;
-  line-height: 1.01;
-  letter-spacing: -0.05em;
-  max-width: 620px;
+  font-size: clamp(32px, 3.5vw, 46px);
+  letter-spacing: -0.04em;
+  line-height: 1.1;
 }
-.hub-copy > p:not(.hub-formats) {
-  font-size: 17px;
-  line-height: 1.6;
-  max-width: 32ch;
-  margin-top: 28px;
+.hub-copy h2 {
+  font-size: 20px;
+  margin: 32px 0 12px;
+  letter-spacing: -0.025em;
+}
+.hub-actions,
+.hub-solo {
+  display: grid;
+  gap: 12px;
 }
 .hub-actions {
-  display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-top: 32px;
+  margin-top: 24px;
 }
 .hub-actions .button {
-  min-height: 54px;
+  min-height: 56px;
+  font-size: 16px;
 }
 .hub-solo {
-  display: flex;
-  gap: 8px 22px;
-  flex-wrap: wrap;
-  margin-top: 22px;
+  grid-template-columns: 1fr 1fr;
 }
-.hub-solo a,
-.hub-solo button {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 44px;
-  font-size: 13px;
-  font-weight: 700;
-  padding: 0;
-}
-.hub-solo a:hover,
-.hub-solo button:hover {
-  text-decoration: underline;
-  text-underline-offset: 5px;
-}
-.hub-formats {
-  margin-top: 24px;
-  font-size: 13px;
-  color: var(--muted);
+.hub-solo .button {
+  padding-inline: 8px;
 }
 .match-preview {
-  background: var(--deep);
-  color: var(--paper);
-  padding: 24px 28px;
-  border-radius: 10px;
-  --preview-tile: clamp(40px, 4vw, 58px);
-}
-.preview-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  font-size: 13px;
-}
-.preview-heading h2 {
-  font-size: 14px;
-  letter-spacing: 0;
-  font-weight: 600;
-}
-.preview-heading > span {
-  color: var(--line);
-}
-.preview-score {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  align-items: center;
-  gap: 12px;
-  padding: 23px 0 22px;
-}
-.preview-score > span {
-  display: grid;
-  gap: 3px;
-  font-size: 13px;
-}
-.preview-score > span:last-child {
-  text-align: right;
-}
-.preview-score strong {
-  font-size: 25px;
-  font-variant-numeric: tabular-nums;
-}
-.preview-score small {
-  color: var(--line);
-  font-weight: 500;
-}
-.preview-score .preview-clock {
-  font-size: 25px;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.03em;
-  color: var(--lime);
+  --preview-tile: clamp(42px, 5vw, 72px);
 }
 .preview-grid {
   display: grid;
@@ -354,21 +288,33 @@ input {
   border-color: color-mix(in srgb, var(--line), var(--deep) 62%);
   font-size: 28px;
 }
-.preview-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 20px;
-  font-size: 12px;
-  color: var(--line);
+
+@media (max-width: 700px) {
+  .home-hub {
+    grid-template-columns: minmax(0, 400px);
+    min-height: calc(100dvh - 64px);
+    align-content: center;
+    padding: 32px 0;
+  }
+  .match-preview {
+    display: none;
+  }
 }
-.preview-footer a {
+.more-settings {
   display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  color: var(--lime);
+  min-width: 0;
+}
+.more-settings summary {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 700;
+  padding-block: 10px;
+}
+.more-settings[open] > :is(div, label) {
+  margin-top: 12px;
+}
+.more-settings .form-grid:has(> :only-child) {
+  grid-template-columns: 1fr;
 }
 .modal {
   width: min(480px, calc(100vw - 32px));
@@ -1022,6 +968,7 @@ html[data-keyboard] .keyboard-area {
 }
 .lobby-rules {
   display: flex;
+  align-items: center;
   justify-content: center;
   flex-wrap: wrap;
   gap: 8px 18px;
@@ -1085,15 +1032,6 @@ html[data-keyboard] .keyboard-area {
   font-size: 12px;
   font-weight: 700;
   color: var(--ink);
-}
-.empty-avatar {
-  background: transparent;
-  border: 1px dashed var(--control);
-  color: var(--muted);
-}
-.empty-seat {
-  color: var(--muted);
-  font-size: 13px;
 }
 .host-label {
   font-size: 11px;
@@ -1435,49 +1373,10 @@ tbody tr + tr {
     width: min(1440px, 100%);
     --gutter: 56px;
   }
-  .home-hub {
-    gap: 88px;
-  }
-  .match-preview {
-    padding: 30px 40px;
-    --preview-tile: 62px;
-  }
-  .hub-copy h1 {
-    font-size: 84px;
-  }
-  .preview-grid {
-    gap: 6px;
-  }
-  .preview-grid .tile-row {
-    gap: 5px;
-  }
 }
 @media (max-width: 1000px) {
   .app-shell {
     --gutter: 28px;
-  }
-  .home-hub {
-    gap: 32px;
-  }
-  .hub-copy h1 {
-    font-size: clamp(40px, 5.2vw, 52px);
-  }
-  .hub-actions {
-    display: grid;
-    justify-items: stretch;
-  }
-  .hub-actions .button {
-    width: 100%;
-  }
-  .hub-solo {
-    gap: 6px 16px;
-  }
-  .match-preview {
-    padding: 20px;
-    --preview-tile: clamp(40px, 5vw, 54px);
-  }
-  .preview-score .preview-clock {
-    font-size: 22px;
   }
 }
 @media (max-width: 700px) {
@@ -1495,53 +1394,6 @@ tbody tr + tr {
   }
   .nav-label {
     display: none;
-  }
-  .home-hub {
-    grid-template-columns: 1fr;
-    gap: 32px;
-    min-height: 0;
-    padding: 32px 0;
-  }
-  .hub-copy h1 {
-    font-size: 56px;
-    max-width: 100%;
-  }
-  .hub-copy > p:not(.hub-formats) {
-    font-size: 16px;
-    margin-top: 20px;
-    max-width: 30ch;
-  }
-  .hub-actions {
-    display: flex;
-    margin-top: 24px;
-    gap: 10px;
-  }
-  .hub-actions .button {
-    width: auto;
-    flex: 1;
-  }
-  .hub-solo {
-    gap: 4px 18px;
-    margin-top: 16px;
-  }
-  .hub-formats {
-    margin-top: 14px;
-  }
-  .match-preview {
-    padding: 22px 24px;
-    --preview-tile: clamp(40px, 11vw, 58px);
-    max-width: 480px;
-    width: 100%;
-    margin-inline: auto;
-  }
-  .preview-heading h2 {
-    font-size: 14px;
-  }
-  .preview-score {
-    padding-block: 16px;
-  }
-  .preview-footer {
-    margin-top: 14px;
   }
   .room-main {
     padding-top: 20px;
@@ -1612,25 +1464,6 @@ tbody tr + tr {
   }
 }
 @media (max-width: 440px) {
-  .home-hub {
-    padding-top: 24px;
-  }
-  .hub-copy h1 {
-    font-size: 48px;
-  }
-  .hub-actions {
-    display: grid;
-  }
-  .hub-actions .button {
-    width: 100%;
-  }
-  .hub-solo {
-    column-gap: 17px;
-  }
-  .hub-solo a,
-  .hub-solo button {
-    font-size: 12px;
-  }
   .logo {
     font-size: 25px;
   }
@@ -1642,9 +1475,6 @@ tbody tr + tr {
   }
   .mode-link {
     gap: 4px;
-  }
-  .match-preview {
-    padding: 20px;
   }
   .lobby-code {
     padding: 20px;
@@ -1724,29 +1554,6 @@ tbody tr + tr {
     gap: 12px;
     font-size: 11px;
   }
-  .hub-copy h1 {
-    font-size: 40px;
-  }
-  .hub-copy > p:not(.hub-formats) {
-    font-size: 15px;
-  }
-  .hub-solo {
-    gap: 4px 14px;
-  }
-  .hub-formats {
-    font-size: 12px;
-  }
-  .match-preview {
-    padding: 18px 16px;
-    --preview-tile: 44px;
-  }
-  .preview-heading h2 {
-    font-size: 13px;
-  }
-  .preview-heading > span,
-  .preview-footer {
-    font-size: 11px;
-  }
   .multiplayer-main .game-stage {
     gap: 6px;
   }
@@ -1814,10 +1621,10 @@ tbody tr + tr {
 }
 .match-layout {
   display: grid;
-  grid-template-columns: minmax(0, 560px) minmax(300px, 380px);
+  grid-template-columns: var(--rail) minmax(0, 1fr);
   justify-content: center;
   align-items: start;
-  gap: 32px;
+  gap: var(--room-gap);
   width: 100%;
 }
 .play-column {
@@ -1945,6 +1752,7 @@ tbody tr + tr {
 
 /* ---------- Standings ---------- */
 .standings {
+  order: -1;
   display: grid;
   gap: 10px;
   min-width: 0;
@@ -2013,6 +1821,7 @@ tbody tr + tr {
   outline-offset: 3px;
 }
 .standing {
+  position: relative;
   display: grid;
   grid-template-columns: 16px 32px minmax(0, 1fr) auto 42px 32px;
   grid-template-areas:
@@ -2433,8 +2242,131 @@ button.standing-menu:hover {
   text-align: left;
 }
 
-/* ---------- Narrow screens: standings become a strip above the board ---------- */
-@media (max-width: 1000px) {
+/* Side panels have equal widths so the keyboard stays centred. */
+.room-workspace {
+  --room-gap: clamp(12px, 1.5vw, 24px);
+  --rail: clamp(252px, calc((100cqw - 536px) / 2 - var(--room-gap)), 360px);
+}
+.chat-slot:empty {
+  display: none;
+}
+@media (min-width: 900px) {
+  .room-page {
+    container-type: inline-size;
+    width: min(1400px, 100%);
+    --gutter: clamp(20px, 2.5vw, 40px);
+  }
+  .room-workspace:has(.chat-panel) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--rail);
+    gap: var(--room-gap);
+    align-items: start;
+  }
+  .room-workspace > main {
+    min-width: 0;
+  }
+  .chat-slot {
+    position: sticky;
+    top: 12px;
+    margin-top: 62px;
+  }
+
+  .room-workspace .multiplayer-main {
+    justify-content: flex-start;
+    padding-top: 8px;
+  }
+  .room-workspace:not(:has(.match-layout)) {
+    --rail: clamp(260px, 28vw, 340px);
+    max-width: 1080px;
+    margin-inline: auto;
+  }
+  .room-workspace:not(:has(.match-layout)) .chat-slot {
+    margin-top: 32px;
+  }
+}
+@media (min-width: 1100px) {
+  .room-workspace .multiplayer-main {
+    width: 100%;
+  }
+  .room-workspace:not(:has(.chat-panel)) .match-layout {
+    grid-template-columns: minmax(260px, 340px) minmax(0, 536px);
+  }
+  .standings {
+    padding: 10px;
+  }
+  .standing {
+    grid-template-columns: 16px 32px minmax(0, 1fr) 32px 32px;
+    grid-template-areas: "rank avatar name score menu" "ghost ghost status status status";
+    gap: 6px;
+    padding: 10px 6px;
+  }
+  .standing-name,
+  .standing-status {
+    align-self: center;
+  }
+  .standing-status {
+    padding-left: 12px;
+  }
+  .standing .ghost-board {
+    --ghost-tile: 9px;
+    justify-self: start;
+  }
+  .standings-list:has(> :nth-child(5)) .standing {
+    grid-template-columns: 16px minmax(0, 1fr) auto 32px 32px;
+    grid-template-areas: "rank name ghost score menu" "rank status ghost score menu";
+    gap: 4px;
+  }
+  .standings-list:has(> :nth-child(5)) .avatar {
+    display: none;
+  }
+  .standings-list:has(> :nth-child(5)) .standing-status {
+    padding: 0;
+  }
+  .standings-list:has(> :nth-child(5)) .ghost-board {
+    --ghost-tile: 7px;
+  }
+  .standings-list:not(:has(> :nth-child(3))) .standing {
+    grid-template-areas: "rank avatar name score menu" "ghost ghost ghost ghost ghost" "status status status status status";
+    row-gap: 10px;
+  }
+  .standings-list:not(:has(> :nth-child(3))) .ghost-board {
+    justify-self: center;
+    --ghost-tile: clamp(14px, 2dvh, 20px);
+    --ghost-gap: 3px;
+  }
+  .standings-list:not(:has(> :nth-child(3))) .standing-status {
+    padding: 0;
+    text-align: center;
+  }
+}
+.standing:has(.standing-status:empty) .standing-name {
+  align-self: center;
+  grid-row: 1 / 3;
+}
+@media (min-width: 1100px) {
+  .standing:has(.standing-status:empty) .standing-name {
+    grid-row: 1;
+  }
+  .standings-list:has(> :nth-child(5))
+    .standing:has(.standing-status:empty)
+    .standing-name {
+    grid-row: 1 / 3;
+  }
+}
+.standing.team-0 .standing-name::before,
+.standing.team-1 .standing-name::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--correct);
+  flex: none;
+}
+.standing.team-1 .standing-name::before {
+  background: var(--present);
+}
+/* Narrow screens keep standings above the board. */
+@media (max-width: 1099px) {
   .play-main.multiplayer-main {
     width: min(100%, var(--stage-width));
   }
@@ -2543,6 +2475,22 @@ button.standing-menu:hover {
   font-size: 13px;
   line-height: 1.45;
 }
+.race-layout .play-column {
+  gap: 5px;
+}
+@media (max-width: 1099px) and (max-height: 820px) {
+  .multiplayer-main .game-stage:has(.match-layout),
+  .multiplayer-main .match-layout,
+  .multiplayer-main .play-column {
+    gap: 4px;
+  }
+  .multiplayer-main .game-context {
+    min-height: 34px;
+  }
+  .multiplayer-main .game-status {
+    min-height: 18px;
+  }
+}
 .race-bar .race-solved {
   justify-self: end;
   padding-right: 8px;
@@ -2619,6 +2567,7 @@ button.standing-menu:hover {
 }
 .race-progress {
   grid-area: ghost;
+  justify-self: center;
   display: grid;
   grid-template-columns: repeat(5, 10px);
   gap: 3px;
@@ -2667,7 +2616,6 @@ button.standing-menu:hover {
 .lobby-difficulty::first-letter {
   text-transform: uppercase;
 }
-.hub-copy > p,
 .final-head p,
 .join-gate > p {
   text-wrap: balance;
@@ -2676,7 +2624,7 @@ button.standing-menu:hover {
 /* ---------- Room settings ---------- */
 .lobby-edit {
   display: flex;
-  margin: -18px auto 14px;
+  margin-block: -12px;
 }
 /* Labels are grid by default; keep checkbox rows on one line with the box
    first, and keep long option text (e.g. "Bonus · 6–1 pts") clear of the
@@ -3207,6 +3155,10 @@ button.standing-menu:hover {
   animation: chat-toast-in 260ms var(--ease);
 }
 .chat-toast strong {
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   flex: none;
   color: var(--lime);
 }
@@ -3222,21 +3174,79 @@ button.standing-menu:hover {
     transform: translate(-50%, -8px);
   }
 }
+
 .chat-panel {
-  position: fixed;
-  right: 24px;
-  bottom: 24px;
-  z-index: 40;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto auto;
-  width: min(360px, calc(100vw - 32px));
-  height: min(520px, 70dvh);
-  border: 1px solid var(--line);
-  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   background: var(--paper);
-  box-shadow: 0 18px 56px #111a1638;
+  color: var(--ink);
   overflow: hidden;
-  animation: chat-panel-in 220ms var(--ease);
+}
+.chat-slot .chat-panel {
+  height: clamp(320px, calc(100dvh - 156px), 720px);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.chat-panel h2 {
+  margin-right: auto;
+}
+.chat-panel .chat-messages {
+  flex: 1;
+  min-height: 0;
+  scrollbar-width: thin;
+}
+.reactions {
+  display: flex;
+  justify-content: space-evenly;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 4px;
+}
+.reactions button {
+  min-height: 40px;
+  min-width: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  font-size: 17px;
+  font-weight: 800;
+}
+.reactions button:hover,
+.reactions button[aria-expanded="true"] {
+  background: var(--canvas);
+}
+.chat-tools {
+  border-top: 1px solid var(--line);
+}
+.chat-tools .chat-form {
+  border: 0;
+  padding-top: 0;
+}
+.modal[open]:has(.chat-panel) {
+  display: flex;
+  flex-direction: column;
+  position: fixed;
+  inset: auto 0 0;
+  margin: 0 auto;
+  width: min(100%, 560px);
+  max-width: 100%;
+  height: min(72dvh, 560px);
+  padding: 0 0 env(safe-area-inset-bottom);
+  border-radius: 16px 16px 0 0;
+  animation: chat-panel-in 200ms var(--ease);
+}
+.modal:has(.chat-panel) .modal-head {
+  margin: 0;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.modal .chat-panel {
+  flex: 1;
+}
+.modal .reactions button {
+  min-width: min(11.8vw, 48px);
+  min-height: 44px;
 }
 @keyframes chat-panel-in {
   from {
@@ -3264,11 +3274,6 @@ button.standing-menu:hover {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.chat-empty {
-  margin: auto;
-  color: var(--muted);
-  font-size: 13px;
-}
 .chat-message {
   display: grid;
   gap: 2px;
@@ -3287,6 +3292,7 @@ button.standing-menu:hover {
   color: var(--muted);
 }
 .chat-meta strong {
+  overflow-wrap: anywhere;
   color: var(--ink);
   font-weight: 700;
 }
@@ -3335,7 +3341,7 @@ button.standing-menu:hover {
   padding: 10px;
   border-top: 1px solid var(--line);
 }
-.chat-form input {
+.chat-form input[type="text"] {
   flex: 1;
   min-width: 0;
   min-height: 44px;
@@ -3356,21 +3362,8 @@ button.standing-menu:hover {
   border-radius: 999px;
   flex: none;
 }
-/* Phones: a bottom sheet over the keyboard area. */
-@media (max-width: 600px) {
-  .chat-panel {
-    left: 0;
-    right: 0;
-    bottom: 0;
-    width: 100%;
-    height: min(62dvh, 520px);
-    border-radius: 16px 16px 0 0;
-    border-bottom: 0;
-    padding-bottom: env(safe-area-inset-bottom);
-  }
-}
 @media (prefers-reduced-motion: reduce) {
-  .chat-panel,
+  .modal[open]:has(.chat-panel),
   .chat-toast {
     animation: none;
   }

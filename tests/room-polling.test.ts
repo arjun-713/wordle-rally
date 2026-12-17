@@ -82,8 +82,11 @@ test("the next deadline wakes polling and inactive players stop", () => {
     null,
   );
   assert.equal(roomPollDelay(null, 0, 1000), POLL.lobby);
+});
+test("post-match chat reaches hosts and guests with idle backoff", () => {
   const finished = room({ status: "finished" });
-  assert.equal(roomPollDelay(finished, 0, 1000), null, "host stops polling");
+  assert.equal(roomPollDelay(finished, 0, 1000), POLL.finished);
+  assert.equal(roomPollDelay(finished, 120000, 1000), POLL.finishedIdle);
   assert.equal(
     roomPollDelay({ ...finished, me: "rival" }, 0, 1000),
     POLL.finished,

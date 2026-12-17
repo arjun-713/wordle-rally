@@ -1,5 +1,4 @@
-import { notFound } from "next/navigation";
-import RoomClient from "@/components/room";
+import { notFound, redirect } from "next/navigation";
 import { resolveInvite } from "@/lib/service";
 export default async function RoomPage({
   params,
@@ -14,5 +13,5 @@ export default async function RoomPage({
     if (!resolved) notFound();
     code = resolved;
   }
-  return <RoomClient code={code} />;
+  redirect(`/#${code}`);
 }

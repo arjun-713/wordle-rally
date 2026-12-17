@@ -69,24 +69,27 @@ export function RoomConfigFields({
         </div>
       </fieldset>
       <div className="form-grid">
-        <label>
-          Players
-          <select
-            value={shown.players}
-            disabled={value.mode === "duel" || value.mode === "teams"}
-            onChange={(event) => patch({ players: Number(event.target.value) })}
-          >
-            {Array.from({ length: 15 }, (_, index) => (
-              <option
-                key={index}
-                value={index + 2}
-                disabled={index + 2 < minPlayers}
-              >
-                {index + 2}
-              </option>
-            ))}
-          </select>
-        </label>
+        {value.mode !== "duel" && value.mode !== "teams" && (
+          <label>
+            Players
+            <select
+              value={shown.players}
+              onChange={(event) =>
+                patch({ players: Number(event.target.value) })
+              }
+            >
+              {Array.from({ length: 15 }, (_, index) => (
+                <option
+                  key={index}
+                  value={index + 2}
+                  disabled={index + 2 < minPlayers}
+                >
+                  {index + 2}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <label>
           {race ? "Words" : "Rounds"}
           <select
@@ -100,100 +103,105 @@ export function RoomConfigFields({
             ))}
           </select>
         </label>
+        {!race && (
+          <label>
+            Timer
+            <select
+              value={shown.seconds}
+              onChange={(event) =>
+                patch({ seconds: Number(event.target.value) })
+              }
+            >
+              {[0, 30, 60, 90, 120, 180, 300].map((seconds) => (
+                <option key={seconds} value={seconds}>
+                  {seconds === 0
+                    ? "None"
+                    : seconds < 120
+                      ? `${seconds} sec`
+                      : `${seconds / 60} min`}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
-      <div className="form-grid">
-        <label>
-          Timer
-          <select
-            value={shown.seconds}
-            disabled={race}
-            onChange={(event) => patch({ seconds: Number(event.target.value) })}
-          >
-            {[0, 30, 60, 90, 120, 180, 300].map((seconds) => (
-              <option key={seconds} value={seconds}>
-                {seconds === 0
-                  ? race
-                    ? "Race clock"
-                    : "None"
-                  : seconds < 120
-                    ? `${seconds} sec`
-                    : `${seconds / 60} min`}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Scoring
-          <select
-            value={shown.scoring}
-            disabled={race}
-            onChange={(event) =>
-              patch({ scoring: event.target.value as Config["scoring"] })
-            }
-          >
-            <option value="classic">Classic · 1 pt</option>
-            <option value="bonus">Bonus · 6–1 pts</option>
-          </select>
-        </label>
-      </div>
-      <div className="form-grid">
-        <label>
-          Difficulty
-          <select
-            value={shown.difficulty}
-            onChange={(event) =>
-              patch({ difficulty: event.target.value as Config["difficulty"] })
-            }
-          >
-            <option value="familiar">Familiar</option>
-            <option value="challenging">Challenging</option>
-            <option value="mixed">Mixed</option>
-          </select>
-        </label>
-        <label>
-          Format
-          <select
-            value={(shown.matches ?? 1) > 1 ? "championship" : "single"}
-            disabled={race}
-            onChange={(event) =>
-              patch({ matches: event.target.value === "single" ? 1 : 3 })
-            }
-          >
-            <option value="single">One match</option>
-            <option value="championship">Championship</option>
-          </select>
-        </label>
-      </div>
-      {race ? (
-        <p className="form-note">
-          Same words for everyone, any order. Score is half points, half speed.
-        </p>
-      ) : (
-        <label className="checkbox-row">
-          <input
-            type="checkbox"
-            checked={!!value.autoAdvance}
-            onChange={(event) => patch({ autoAdvance: event.target.checked })}
-          />
-          Auto-advance rounds
-        </label>
-      )}
-      {(shown.matches ?? 1) > 1 && (
-        <label>
-          Matches
-          <select
-            value={shown.matches}
-            onChange={(event) => patch({ matches: Number(event.target.value) })}
-          >
-            {Array.from({ length: 9 }, (_, index) => (
-              <option key={index} value={index + 2}>
-                {index + 2}
-              </option>
-            ))}
-          </select>
-          <small>Points carry over between matches.</small>
-        </label>
-      )}
+      {race && <p className="form-note">Any order · 50% points, 50% speed</p>}
+      <details className="more-settings">
+        <summary>More settings</summary>
+        <div className="form-grid">
+          {!race && (
+            <label>
+              Scoring
+              <select
+                value={shown.scoring}
+                onChange={(event) =>
+                  patch({ scoring: event.target.value as Config["scoring"] })
+                }
+              >
+                <option value="classic">Classic · 1 pt</option>
+                <option value="bonus">Bonus · 6–1 pts</option>
+              </select>
+            </label>
+          )}
+          <label>
+            Difficulty
+            <select
+              value={shown.difficulty}
+              onChange={(event) =>
+                patch({
+                  difficulty: event.target.value as Config["difficulty"],
+                })
+              }
+            >
+              <option value="familiar">Familiar</option>
+              <option value="challenging">Challenging</option>
+              <option value="mixed">Mixed</option>
+            </select>
+          </label>
+          {!race && (
+            <label>
+              Format
+              <select
+                value={(shown.matches ?? 1) > 1 ? "championship" : "single"}
+                onChange={(event) =>
+                  patch({ matches: event.target.value === "single" ? 1 : 3 })
+                }
+              >
+                <option value="single">One match</option>
+                <option value="championship">Championship</option>
+              </select>
+            </label>
+          )}
+        </div>
+        {!race && (
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={!!value.autoAdvance}
+              onChange={(event) => patch({ autoAdvance: event.target.checked })}
+            />
+            Auto-advance rounds
+          </label>
+        )}
+        {(shown.matches ?? 1) > 1 && (
+          <label>
+            Matches
+            <select
+              value={shown.matches}
+              onChange={(event) =>
+                patch({ matches: Number(event.target.value) })
+              }
+            >
+              {Array.from({ length: 9 }, (_, index) => (
+                <option key={index} value={index + 2}>
+                  {index + 2}
+                </option>
+              ))}
+            </select>
+            <small>Points carry over between matches.</small>
+          </label>
+        )}
+      </details>
     </>
   );
 }

@@ -42,7 +42,7 @@ export function roomPollDelay(
   )
     return null;
   if (room.status === "finished") {
-    if (room.host === room.me) return null;
+    // Hosts also receive room chat while viewing results.
     return quietFor >= 120000 ? POLL.finishedIdle : POLL.finished;
   }
   if (room.status === "lobby") {

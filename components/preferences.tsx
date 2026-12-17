@@ -100,7 +100,6 @@ export function PreferencesButton({ children }: { children?: ReactNode }) {
             <Volume2 size={21} />
             <span>
               <strong>Sound</strong>
-              <small>Soft tones</small>
             </span>
             <input
               type="checkbox"
@@ -113,7 +112,7 @@ export function PreferencesButton({ children }: { children?: ReactNode }) {
             <Vibrate size={21} />
             <span>
               <strong>Vibration</strong>
-              <small>{haptics ? "A light buzz" : "Not supported here"}</small>
+              {!haptics && <small>Not supported here</small>}
             </span>
             <input
               type="checkbox"
@@ -123,7 +122,7 @@ export function PreferencesButton({ children }: { children?: ReactNode }) {
               onChange={(e) => update("haptics", e.target.checked)}
             />
           </label>
-          <p className="settings-note">Motion follows your device setting.</p>
+
           <button
             className="button secondary full"
             disabled={!prefs.sound && !prefs.haptics}
@@ -132,7 +131,7 @@ export function PreferencesButton({ children }: { children?: ReactNode }) {
               feedback("win");
             }}
           >
-            Test it
+            Test feedback
           </button>
         </Modal>
       )}

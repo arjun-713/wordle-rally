@@ -1,5 +1,5 @@
 import { kickVoteTally } from "./scoring";
-import { randomBytes, randomInt, randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { pools } from "./words";
 import { parseStats, recordPuzzle, statsKey } from "./stats";
 import guesses from "@/data/guesses.json";
@@ -72,6 +72,7 @@ export function publicRoom(
     ips: _ips,
     bannedIps: _bannedIps,
     banned: _banned,
+    inviteToken: _legacyInvite,
     ...rest
   } = room;
   return {
@@ -194,7 +195,6 @@ export async function createRoom(
       { length: 6 },
       () => alphabet[randomInt(alphabet.length)],
     ).join("");
-    const inviteToken = randomBytes(16).toString("hex");
     const room: Room = {
       code,
       config,
@@ -207,7 +207,6 @@ export async function createRoom(
       revision: 0,
       banned: [],
       banVotes: {},
-      inviteToken,
       ips: { [id]: "" },
       bannedIps: [],
       spectators: [],
@@ -218,12 +217,6 @@ export async function createRoom(
           key: roomKey(code),
           expected: null,
           value: JSON.stringify(room),
-          ttl: TTL,
-        },
-        {
-          key: `rally:invite:${inviteToken}`,
-          expected: null,
-          value: code,
           ttl: TTL,
         },
         ...(createdKey
@@ -249,10 +242,12 @@ export async function roomAction(
   let conflictValue: string | null | undefined;
   for (let retry = 0; retry < 12; retry++) {
     const key = roomKey(code);
-    // A guess may start from this instance's latest copy of the room. It is
-    // only a starting point: the write lands only if that copy is current.
-    const cached =
+    // Never start behind the board the player already saw. The revision is
+    // only a cache hint; Redis still checks the entire room on every write.
+    const recent =
       retry === 0 && input.action === "guess" ? recentRoom(code) : null;
+    const cached =
+      recent && JSON.parse(recent).revision === input.revision ? recent : null;
     const original =
       conflictValue !== undefined
         ? conflictValue
@@ -865,6 +860,7 @@ export async function roomAction(
   );
 }
 
+// Old /room/<token> links remain usable until their original mappings expire.
 export async function resolveInvite(token: string): Promise<string | null> {
   if (!/^[a-f0-9]{32}$/.test(token)) return null;
   const code = await read(`rally:invite:${token}`);

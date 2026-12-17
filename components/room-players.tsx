@@ -114,7 +114,7 @@ function playerStatus(room: PublicRoom, player: Player) {
   if (current?.solved.includes(player.id)) return `Solved in ${attempts}`;
   if (attempts >= 6) return "Out";
   if (current?.ended) return "Unsolved";
-  return attempts ? `Guess ${attempts}/6` : "Playing";
+  return attempts ? `Guess ${attempts}/6` : null;
 }
 
 // A Fast Fingers run as one square per word: colours only, no letters.
@@ -167,6 +167,12 @@ export function Standings({
           ) + 1,
       )
     : ranks(sorted);
+  const ranked = sorted.map((player, index) => ({
+    player,
+    place: places[index],
+  }));
+  if (room.config.mode === "teams")
+    ranked.sort((a, b) => a.player.team - b.player.team);
   const finished = race
     ? race.standings.filter((p) => p.elapsed !== null).length
     : 0;
@@ -200,7 +206,7 @@ export function Standings({
         </div>
       )}
       <ol className="standings-list" tabIndex={0} aria-label="Player standings">
-        {sorted.map((player, index) => {
+        {ranked.map(({ player, place }) => {
           const me = player.id === room.me;
           const rows: GhostRow[] = me
             ? (current?.guesses ?? []).map((g) => ({ marks: g.marks }))
@@ -220,7 +226,7 @@ export function Standings({
                 me && "is-me",
                 won && "is-solved",
                 !player.active && "is-left",
-                places[index] === 1 && player.score > 0 && "is-leader",
+                place === 1 && player.score > 0 && "is-leader",
                 room.config.mode === "teams" && `team-${player.team}`,
               ]
                 .filter(Boolean)
@@ -228,14 +234,22 @@ export function Standings({
             >
               <span className="standing-rank">
                 <span className="sr-only">Place </span>
-                {places[index]}
+                {place}
               </span>
               <PlayerAvatar
                 player={player}
                 index={room.players.indexOf(player)}
               />
               <span className="standing-name">
-                <span>{me ? "You" : player.name}</span>
+                <span>
+                  {me ? "You" : player.name}
+                  {room.config.mode === "teams" && (
+                    <span className="sr-only">
+                      {" "}
+                      · {teamName(player.team)} team
+                    </span>
+                  )}
+                </span>
                 {player.id === room.host && (
                   <Crown size={13} aria-label="Host" />
                 )}
@@ -251,9 +265,15 @@ export function Standings({
                   </button>
                 ) : race && player.active ? (
                   standing?.elapsed != null ? (
-                    `Finished · ${clock(standing.elapsed)}`
+                    <>
+                      <span className="sr-only">Finished in </span>
+                      {clock(standing.elapsed)}
+                    </>
                   ) : (
-                    `${raceSolved(player.id)}/${race.words.length} solved`
+                    <>
+                      {raceSolved(player.id)}/{race.words.length}
+                      <span className="sr-only"> solved</span>
+                    </>
                   )
                 ) : (
                   playerStatus(room, player)
@@ -458,7 +478,7 @@ export function FinalLeaderboard({
   const teams = [0, 1].map((team) =>
     rows.filter((r) => r.team === team).reduce((sum, r) => sum + r.score, 0),
   );
-  const mine = rows.findIndex((r) => r.id === room.me);
+
   const podium = [1, 0, 2]
     .map((i) => rows[i] && { row: rows[i], place: places[i] })
     .filter((entry) => !!entry);
@@ -469,30 +489,16 @@ export function FinalLeaderboard({
     <section className="final-board" aria-labelledby="final-title">
       <header className="final-head">
         <Trophy size={28} aria-hidden="true" />
-        <span>{championship ? "Championship complete" : "Match complete"}</span>
         <h2 id="final-title">{title}</h2>
-        {mine >= 0 && (
-          <p>
-            {nobodyScored ? (
-              "Nobody solved a word"
-            ) : (
-              <>
-                You finished{" "}
-                <strong>
-                  {places[mine] === 1 ? "first" : `#${places[mine]}`}
-                </strong>{" "}
-                with {rows[mine].score}{" "}
-                {rows[mine].score === 1 ? "point" : "points"}
-              </>
-            )}
-            {lastWord && (
-              <>
-                {" "}
-                · last word <strong>{lastWord.toUpperCase()}</strong>
-              </>
-            )}
-          </p>
-        )}
+        <p>
+          {nobodyScored && "Nobody solved a word"}
+          {lastWord && (
+            <>
+              {nobodyScored && " · "}Last word{" "}
+              <strong>{lastWord.toUpperCase()}</strong>
+            </>
+          )}
+        </p>
       </header>
       {room.config.mode === "teams" && (
         <div className="final-teams">
@@ -507,7 +513,7 @@ export function FinalLeaderboard({
           ))}
         </div>
       )}
-      {rows.length > 1 && !nobodyScored && (
+      {rows.length > 2 && !nobodyScored && (
         <ol className="podium" aria-label="Podium">
           {podium.map(({ row, place }) => (
             <li
@@ -549,9 +555,6 @@ export function FinalLeaderboard({
               </strong>
               <span>
                 {row.solves}/{row.rounds} solved
-                {row.avg !== null && ` · ${row.avg.toFixed(1)} avg`}
-                {row.fastest !== null &&
-                  ` · best ${(row.fastest / 1000).toFixed(1)}s`}
                 {room.config.mode === "teams" && ` · ${teamName(row.team)}`}
               </span>
             </span>
@@ -563,6 +566,20 @@ export function FinalLeaderboard({
         ))}
       </ol>
       <div className="result-actions">{children}</div>
+      {!nobodyScored && (
+        <details className="match-details">
+          <summary>Player stats</summary>
+          {rows.map((row) => (
+            <p key={row.id}>
+              <strong>{row.name}</strong>
+              {row.avg === null && " · Unsolved"}
+              {row.avg !== null && ` · ${row.avg.toFixed(1)} avg`}
+              {row.fastest !== null &&
+                ` · best ${(row.fastest / 1000).toFixed(1)}s`}
+            </p>
+          ))}
+        </details>
+      )}
     </section>
   );
 }
