@@ -1,0 +1,31 @@
+name: Wordle Rally scoring
+on:
+  push:
+    branches: [ci-inbox-scoring-7c9b4b]
+permissions:
+  contents: read
+jobs:
+  scoring:
+    name: Bonus and flat scoring
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check points for every guess
+        run: |
+          node --experimental-strip-types --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { pointsForGuess } from './lib/scoring.ts';
+          for (let attempt = 1; attempt <= 6; attempt++) {
+            const bonus = pointsForGuess({ scoring: 'bonus' }, attempt);
+            const expected = [6, 5, 4, 3, 2, 1][attempt - 1];
+            assert.equal(bonus, expected, `pointsForGuess bonus attempt ${attempt}: expected ${expected}, got ${bonus}`);
+            assert.equal(pointsForGuess({ scoring: 'flat' }, attempt), 1);
+          }
+          console.log('All 12 scoring checks passed');
+          JS

@@ -3,7 +3,7 @@ export function pointsForGuess(
   config: Pick<Config, "scoring">,
   attempt: number,
 ): number {
-  return config.scoring === "bonus" ? 7 - attempt : 1;
+  return config.scoring === "bonus" ? 8 - attempt : 1;
 }
 
 // Removing a player by vote needs 80% of the other active players (rounded
