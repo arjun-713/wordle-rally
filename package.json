@@ -15,10 +15,12 @@
     "benchmark:reads": "node scripts/benchmark-reads.mjs"
   },
   "dependencies": {
+    "@vercel/functions": "^4.0.7",
     "lucide-react": "^0.468.0",
     "next": "16.4.6",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",
@@ -26,6 +28,7 @@
     "@types/node": "^22",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@types/ws": "^8.18.2",
     "prettier": "^3.9.10",
     "redis": "^6.3.0",
     "tsx": "^4.20.0",

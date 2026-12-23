@@ -9,11 +9,11 @@ import { NextResponse } from "next/server";
 import { GameError, requireGame } from "./engine";
 
 // Browsers reuse one connection for every request to the site. When a network
-// blip silently kills it, requests hang until the browser notices (~11s in
-// Safari, ~21s in Chrome). Chrome keeps a separate connection for requests
-// sent without cookies, so the client retries stalled requests there. Those
-// requests prove the player's identity with this short-lived signed token,
-// which every response carries in the X-Rally-Auth header.
+// blip silently kills it, requests hang until the browser notices (~12s in
+// Safari, ~21s in Chrome, ~66s in Firefox and Zen). The client resends stalled
+// requests another way (see lib/client-api.ts), and proves the player's
+// identity there with this short-lived signed token, which every response
+// carries in the X-Rally-Auth header.
 export const AUTH_HEADER = "x-rally-auth";
 const AUTH_TTL_MS = 6 * 60 * 60 * 1000;
 let localSecret: string | undefined;
@@ -78,8 +78,12 @@ export async function identity(scope?: RequestScope): Promise<string> {
     createHash("sha256").update(token).digest("hex").slice(0, 32),
   );
 }
-export async function body(request: Request): Promise<Record<string, unknown>> {
+export const MAX_REQUEST_BYTES = 4096;
+// Browsers name the page a request came from. `required` is for WebSockets,
+// where every browser sends it.
+export function requireSameSite(request: Request, required = false) {
   const origin = request.headers.get("origin");
+  requireGame(origin || !required, "Invalid request origin.", 403);
   // Next's internal request URL can use the bind address (0.0.0.0) instead
   // of the public hostname. Browsers supply the actual destination in Host.
   if (origin) {
@@ -99,9 +103,13 @@ export async function body(request: Request): Promise<Record<string, unknown>> {
       403,
     );
   }
+}
+export async function body(request: Request): Promise<Record<string, unknown>> {
+  requireSameSite(request);
   const declared = request.headers.get("content-length");
   requireGame(
-    declared === null || (/^\d+$/.test(declared) && Number(declared) <= 4096),
+    declared === null ||
+      (/^\d+$/.test(declared) && Number(declared) <= MAX_REQUEST_BYTES),
     "Request is too large.",
     413,
   );
@@ -114,7 +122,7 @@ export async function body(request: Request): Promise<Record<string, unknown>> {
       const { value, done } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > 4096) {
+      if (size > MAX_REQUEST_BYTES) {
         await reader.cancel().catch(() => {});
         throw new GameError("Request is too large.", 413);
       }
@@ -142,6 +150,23 @@ export async function body(request: Request): Promise<Record<string, unknown>> {
   );
   return parsed;
 }
+// What a player sees when a request fails. Unexpected errors are logged and
+// described only in general terms.
+export function failure(error: unknown) {
+  const known = error instanceof GameError ? error : null;
+  if (!known)
+    console.error(
+      "Room request failed",
+      error instanceof Error ? error.message : "Unknown error",
+    );
+  return {
+    status: known?.status ?? 503,
+    body: {
+      ...(known?.code ? { code: known.code } : {}),
+      error: known?.message ?? "Could not reach the room. Please try again.",
+    },
+  };
+}
 export async function respond(work: (scope: RequestScope) => Promise<unknown>) {
   const scope: RequestScope = {};
   try {
@@ -153,25 +178,10 @@ export async function respond(work: (scope: RequestScope) => Promise<unknown>) {
       },
     });
   } catch (error) {
-    if (!(error instanceof GameError))
-      console.error(
-        "Room request failed",
-        error instanceof Error ? error.message : "Unknown error",
-      );
-    return NextResponse.json(
-      {
-        ...(error instanceof GameError && error.code
-          ? { code: error.code }
-          : {}),
-        error:
-          error instanceof GameError
-            ? error.message
-            : "Could not reach the room. Please try again.",
-      },
-      {
-        status: error instanceof GameError ? error.status : 503,
-        headers: { "Cache-Control": "no-store" },
-      },
-    );
+    const { status, body } = failure(error);
+    return NextResponse.json(body, {
+      status,
+      headers: { "Cache-Control": "no-store" },
+    });
   }
 }

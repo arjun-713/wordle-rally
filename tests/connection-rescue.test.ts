@@ -73,7 +73,8 @@ test("a stalled request is rescued on the cookie-free connection with the token"
   assert.equal(calls[0].credentials, "same-origin");
   assert.equal(calls[1].credentials, "omit");
   assert.ok(verifyAuth(calls[1].token!), "rescue carries a valid token");
-  assert.ok(calls[0].aborted(), "the stalled request is cancelled");
+  // Left open so the browser can notice the dead connection.
+  assert.equal(calls[0].aborted(), false);
 });
 
 test("a dead connection fails over at once; a real server answer stands", async (t) => {
@@ -150,4 +151,115 @@ test("a timed-out request that isn't safe to repeat is cancelled", async (t) => 
     api("/api/rooms/ABCDEF", { action: "start" }, undefined, 40),
   );
   assert.equal(calls[0].aborted(), true);
+});
+
+// A stand-in for the browser's WebSocket that answers with `reply`.
+function stubSocket(t: test.TestContext, reply: unknown | "fails" | "hangs") {
+  const sent: { url: string; message: any }[] = [];
+  class FakeSocket {
+    onopen?: () => void;
+    onerror?: () => void;
+    onclose?: () => void;
+    onmessage?: (event: { data: string }) => void;
+    constructor(public url: string) {
+      setTimeout(() => {
+        if (reply === "fails") this.onerror?.();
+        else this.onopen?.();
+      }, 5);
+    }
+    send(message: string) {
+      sent.push({ url: this.url, message: JSON.parse(message) });
+      if (reply !== "hangs")
+        setTimeout(() => this.onmessage?.({ data: JSON.stringify(reply) }), 5);
+    }
+    close() {}
+  }
+  const real = globalThis.WebSocket;
+  Object.assign(globalThis, {
+    WebSocket: FakeSocket,
+    location: { origin: "https://rally.test" },
+    localStorage: { getItem: () => "1" },
+  });
+  t.after(() => {
+    globalThis.WebSocket = real;
+    delete (globalThis as any).location;
+    delete (globalThis as any).localStorage;
+  });
+  return sent;
+}
+const guess = { action: "guess", word: "crane", requestId: "abcdefgh-2" };
+async function prime(t: test.TestContext) {
+  // An ordinary reply: supplies the token and marks the connection healthy.
+  stubFetch(t, () => reply({ ok: 1 }));
+  await api("/api/rooms/ABCDEF");
+  t.mock.restoreAll();
+}
+
+test("a stalled guess goes out over a WebSocket, then skips the wait until the connection recovers", async (t) => {
+  await prime(t);
+  const sent = stubSocket(t, { status: 200, body: { via: "socket" } });
+  let alive = false;
+  const calls = stubFetch(t, () => (alive ? reply({ via: "main" }) : "hang"));
+  const send = (rescueAfterMs: number) =>
+    api("/api/rooms/ABCDEF", guess, undefined, 3000, { rescueAfterMs });
+  assert.deepEqual(await send(40), { via: "socket" });
+  assert.equal(sent[0].url, "wss://rally.test/api/live");
+  assert.equal(sent[0].message.url, "/api/rooms/ABCDEF");
+  assert.deepEqual(sent[0].message.data, guess);
+  assert.equal(verifyAuth(sent[0].message.token), id);
+  // Still stalled: the next request doesn't wait before using the socket.
+  const started = Date.now();
+  assert.deepEqual(await send(2000), { via: "socket" });
+  assert.ok(Date.now() - started < 1000);
+  // Only the shared connection was tried by fetch, never the cookie-free one.
+  assert.ok(calls.every((c) => c.credentials === "same-origin"));
+  // Once the shared connection answers, the socket is left alone again.
+  alive = true;
+  await send(2000);
+  const before = sent.length;
+  assert.deepEqual(await send(2000), { via: "main" });
+  assert.equal(sent.length, before);
+});
+
+test("a rejected word over the WebSocket is final", async (t) => {
+  await prime(t);
+  stubSocket(t, {
+    status: 400,
+    body: { error: "Not a word", code: "INVALID_GUESS" },
+  });
+  const calls = stubFetch(t, () => "hang");
+  await assert.rejects(
+    api("/api/rooms/ABCDEF", guess, undefined, 3000, { rescueAfterMs: 10 }),
+    (e: unknown) => e instanceof ApiError && e.code === "INVALID_GUESS",
+  );
+  assert.equal(calls.length, 1);
+});
+
+test("if WebSockets are blocked, the cookie-free request still goes out", async (t) => {
+  await prime(t);
+  stubSocket(t, "fails");
+  stubFetch(t, (call) =>
+    call.credentials === "omit" ? reply({ via: "plain" }) : "hang",
+  );
+  const started = Date.now();
+  assert.deepEqual(
+    await api("/api/rooms/ABCDEF", guess, undefined, 3000, {
+      rescueAfterMs: 10,
+    }),
+    { via: "plain" },
+  );
+  assert.ok(Date.now() - started < 1000);
+});
+
+test("leaving the page cancels every route", async (t) => {
+  await prime(t);
+  stubSocket(t, "hangs");
+  const calls = stubFetch(t, () => "hang");
+  const leave = new AbortController();
+  const pending = api("/api/rooms/ABCDEF", undefined, leave.signal, 3000, {
+    rescueAfterMs: 5,
+  });
+  setTimeout(() => leave.abort(), 40);
+  await assert.rejects(pending, (e: Error) => e.name === "AbortError");
+  assert.ok(calls.every((c) => c.aborted()));
 });

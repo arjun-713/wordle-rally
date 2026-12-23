@@ -54,13 +54,13 @@ const GUESS_FIRST_TIMEOUT_MS = 6000;
 const GUESS_TIMEOUT_MS = 4000;
 const GUESS_RECOVERY_MS = 1500;
 const POLL_TIMEOUT_MS = 6000;
-// No reply this long (normal is ~80ms): also try the backup connection.
-const RESCUE_AFTER_MS = 2000;
+// No reply this long (normal is ~80ms): also send it over a new connection.
+const RESCUE_AFTER_MS = 1200;
 const ACTION_RETRY_DELAYS = [250, 750, 1500];
 const GUESS_RETRY_DELAYS = [250, 500, 1000, 1000];
 // How long a guess keeps retrying by itself before handing back to the
-// player. A dead connection takes a browser 11-21s to notice, so this
-// comfortably outlasts one network blip.
+// player. A dead connection takes a browser 12-66s to notice, so this
+// outlasts one network blip even if every backup fails.
 const GUESS_RETRY_WINDOW_MS = 90000;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 // Wait before a retry, but go at once if the connection comes back.

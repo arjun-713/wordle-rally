@@ -35,10 +35,17 @@ export function newRequestId(): string {
 // memory only; it lets a stalled request be retried without cookies.
 let authToken: string | null = null;
 
+// Browsers send everything over one shared connection. When a network blip
+// kills it silently, they keep using it until they notice: about 12s in
+// Safari, 21s in Chrome and 66s in Firefox and Zen. True from the moment a
+// request had to go another way until the shared connection answers again;
+// meanwhile requests take both routes at once instead of waiting first.
+let mainStalled = false;
+
 // Safari only gives up on a dead connection after a request has sat on it,
 // unanswered, for about 12 seconds; cancelling every stalled request restarts
-// that clock and doubles the wait. So one timed-out request at a time is left
-// open while its caller retries. Any reply, or its own failure, releases it.
+// that clock and doubles the wait. So one unanswered request at a time is left
+// open. A reply on the shared connection, or its own failure, releases it.
 export const PARK_MS = 20000;
 let parked: AbortController | null = null;
 function park(controller: AbortController) {
@@ -56,6 +63,67 @@ function unpark() {
 }
 
 type Attempt = { credentials: RequestCredentials; token?: string };
+
+const unreachable = () =>
+  new ApiError(
+    "Could not reach the game. Check your connection and try again.",
+    0,
+    "NETWORK_ERROR",
+  );
+const refused = (
+  status: number,
+  json: { error?: string; code?: string } | null,
+) =>
+  new ApiError(
+    json?.error ?? "Something went wrong. Please try again.",
+    status,
+    json?.code,
+  );
+
+const socketEnabled = () => {
+  try {
+    return localStorage.getItem("rally-socket") === "1";
+  } catch {
+    return false;
+  }
+};
+// Sends one request over its own WebSocket. Browsers open a new connection for
+// every socket, so it works however recently the last blip was.
+function sendBySocket<T>(
+  url: string,
+  data: unknown,
+  token: string,
+  signal: AbortSignal,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(
+        `${location.origin.replace(/^http/, "ws")}/api/live`,
+      );
+    } catch {
+      return reject(unreachable());
+    }
+    const stop = () => {
+      reject(unreachable());
+      socket.close();
+    };
+    signal.addEventListener("abort", stop, { once: true });
+    socket.onopen = () => socket.send(JSON.stringify({ url, data, token }));
+    socket.onerror = socket.onclose = stop;
+    socket.onmessage = (event) => {
+      try {
+        const reply = JSON.parse(event.data);
+        if (reply.auth) authToken = reply.auth;
+        if (reply.status === 200) resolve(reply.body as T);
+        else reject(refused(reply.status, reply.body));
+      } catch {
+        reject(unreachable());
+      }
+      socket.close();
+    };
+  });
+}
 
 async function send<T>(
   url: string,
@@ -77,25 +145,19 @@ async function send<T>(
       cache: "no-store",
       signal,
     });
-    // The network is answering again, so nothing needs to stay parked.
-    unpark();
+    if (attempt.credentials === "same-origin") {
+      // The shared connection is answering again.
+      mainStalled = false;
+      unpark();
+    }
     const issued = response.headers?.get("x-rally-auth");
     if (issued) authToken = issued;
     json = await response.json();
   } catch (error) {
     if (error instanceof ApiError) throw error;
-    throw new ApiError(
-      "Could not reach the game. Check your connection and try again.",
-      0,
-      "NETWORK_ERROR",
-    );
+    throw unreachable();
   }
-  if (!response.ok)
-    throw new ApiError(
-      json?.error ?? "Something went wrong. Please try again.",
-      response.status,
-      json?.code,
-    );
+  if (!response.ok) throw refused(response.status, json);
   return json as T;
 }
 
@@ -104,9 +166,10 @@ async function send<T>(
 //
 // `rescueAfterMs` is for requests that are safe to send twice (reads, and
 // writes carrying a request ID). If no reply arrives in time, the same request
-// also goes out on the browser's separate cookie-free connection, which a
-// network blip that killed the main connection usually hasn't touched. The
-// first reply wins and the other is cancelled.
+// also goes out over a WebSocket. If that fails or is slow to answer, it goes
+// out once more without cookies, which Chrome sends on a separate connection.
+// The first reply wins and the others are cancelled.
+const SOCKET_WAIT_MS = 1500;
 export async function api<T>(
   url: string,
   data?: unknown,
@@ -118,62 +181,87 @@ export async function api<T>(
   // a transport failure.
   const aborted = () => new DOMException("Aborted", "AbortError");
   if (signal?.aborted) throw aborted();
+  const { rescueAfterMs } = options;
+  const repeatable = rescueAfterMs !== undefined;
   return new Promise<T>((resolve, reject) => {
-    const controllers: AbortController[] = [];
+    const main = new AbortController();
+    const backups: AbortController[] = [];
+    const timers: ReturnType<typeof setTimeout>[] = [];
     let settled = false;
+    let mainWaiting = true;
     let running = 0;
     let rescued = false;
-    let lastError: unknown;
-    const timers: ReturnType<typeof setTimeout>[] = [];
-    const finish = (outcome: () => void, keep?: AbortController) => {
+    let plain = false;
+    const finish = (outcome: () => void, cancelled = false) => {
       if (settled) return;
       settled = true;
       timers.forEach(clearTimeout);
-      controllers.forEach((c) => c !== keep && c.abort());
+      backups.forEach((c) => c.abort());
       signal?.removeEventListener("abort", cancel);
+      // Finished some other way while the shared connection stayed silent.
+      const stalled = repeatable && mainWaiting && !cancelled;
+      if (stalled) mainStalled = true;
+      if (stalled && !parked) park(main);
+      else main.abort();
       outcome();
     };
-    const cancel = () => finish(() => reject(aborted()));
+    const cancel = () => finish(() => reject(aborted()), true);
     signal?.addEventListener("abort", cancel, { once: true });
-    const start = (attempt: Attempt) => {
-      const controller = new AbortController();
-      controllers.push(controller);
+    // Runs one route. `next` starts the following route if this one fails.
+    const start = (
+      route: Promise<T>,
+      next: () => void,
+      done: () => void = () => {},
+    ) => {
       running++;
-      send<T>(url, data, attempt, controller.signal).then(
-        (value) => finish(() => resolve(value)),
+      route.then(
+        (value) => {
+          done();
+          finish(() => resolve(value));
+        },
         (error) => {
-          if (parked === controller) parked = null;
+          done();
           running--;
-          lastError = error;
           // The server answered: that answer stands.
           if (error instanceof ApiError && error.status > 0)
             return finish(() => reject(error));
-          // The connection failed outright: try the backup at once.
-          if (!rescue()) if (running === 0) finish(() => reject(lastError));
+          if (!settled) next();
+          if (running === 0) finish(() => reject(error));
         },
       );
     };
-    const rescue = () => {
-      if (rescued || settled || options.rescueAfterMs === undefined)
-        return false;
-      if (!authToken) return false;
-      rescued = true;
-      start({ credentials: "omit", token: authToken });
-      return true;
+    const backup = () => {
+      const controller = new AbortController();
+      backups.push(controller);
+      return controller.signal;
     };
-    start({ credentials: "same-origin" });
-    if (options.rescueAfterMs !== undefined)
-      timers.push(setTimeout(rescue, options.rescueAfterMs));
+    const rescue = () => {
+      if (rescued || settled || !repeatable || !authToken) return;
+      rescued = true;
+      if (!socketEnabled()) return withoutCookies();
+      timers.push(setTimeout(withoutCookies, SOCKET_WAIT_MS));
+      start(sendBySocket<T>(url, data, authToken, backup()), withoutCookies);
+    };
+    const withoutCookies = () => {
+      if (plain || settled || !authToken) return;
+      plain = true;
+      const attempt: Attempt = { credentials: "omit", token: authToken };
+      start(send<T>(url, data, attempt, backup()), () => {});
+    };
+    start(
+      send<T>(url, data, { credentials: "same-origin" }, main.signal),
+      rescue,
+      () => {
+        mainWaiting = false;
+        if (parked === main) parked = null;
+      },
+    );
+    if (repeatable)
+      timers.push(setTimeout(rescue, mainStalled ? 0 : rescueAfterMs));
     timers.push(
-      setTimeout(() => {
-        // Only a request that is safe to send twice may outlive its caller.
-        const main =
-          options.rescueAfterMs !== undefined && !parked
-            ? controllers[0]
-            : undefined;
-        if (main && !settled) park(main);
-        finish(
-          () =>
+      setTimeout(
+        () =>
+          finish(() =>
             reject(
               new ApiError(
                 "This request took too long. Please try again.",
@@ -181,9 +269,9 @@ export async function api<T>(
                 "REQUEST_TIMEOUT",
               ),
             ),
-          main,
-        );
-      }, timeoutMs),
+          ),
+        timeoutMs,
+      ),
     );
   });
 }
