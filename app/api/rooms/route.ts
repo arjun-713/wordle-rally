@@ -11,9 +11,9 @@ export async function GET() {
   });
 }
 export async function POST(request: Request) {
-  return respond(async () => {
+  return respond(async (scope) => {
     const input = await body(request),
-      id = await identity();
+      id = await identity(scope);
     await rateLimit(id, "create", 8);
     const room = await createRoom(id, input);
     return room;

@@ -6,9 +6,9 @@ import { rateLimit } from "@/lib/store";
 export const runtime = "nodejs";
 type Context = { params: Promise<{ code: string }> };
 export async function GET(request: Request, context: Context) {
-  return respond(async () => {
+  return respond(async (scope) => {
     const { code } = await context.params,
-      id = await identity();
+      id = await identity(scope);
     const params = new URL(request.url).searchParams;
     const known = params.get("revision");
     const fresh = params.get("fresh") === "1";
@@ -24,11 +24,11 @@ export async function GET(request: Request, context: Context) {
   });
 }
 export async function POST(request: Request, context: Context) {
-  return respond(async () => {
+  return respond(async (scope) => {
     const input = await body(request);
     validateGuessInput(input);
     const { code } = await context.params,
-      id = await identity();
+      id = await identity(scope);
     const ip =
       request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
       request.headers.get("x-real-ip") ||

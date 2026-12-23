@@ -1,5 +1,4 @@
 import { cookies, headers } from "next/headers";
-import { AsyncLocalStorage } from "node:async_hooks";
 import {
   createHash,
   createHmac,
@@ -46,15 +45,14 @@ export function verifyAuth(token: string, now = Date.now()): string | null {
     : null;
 }
 // The identity resolved for the current request, so respond() can attach a
-// fresh token without every route passing it along.
-const requestScope = new AsyncLocalStorage<{ id?: string }>();
-function resolved(id: string): string {
-  const scope = requestScope.getStore();
-  if (scope) scope.id = id;
-  return id;
-}
-
-export async function identity(): Promise<string> {
+// fresh token. (Passed explicitly: request-scoped AsyncLocalStorage worked
+// under `next start` but not in Vercel's runtime.)
+export type RequestScope = { id?: string };
+export async function identity(scope?: RequestScope): Promise<string> {
+  const resolved = (id: string) => {
+    if (scope) scope.id = id;
+    return id;
+  };
   const jar = await cookies();
   let token = jar.get("rally-player")?.value;
   if (!token || !/^[a-f0-9]{64}$/.test(token)) {
@@ -145,13 +143,10 @@ export async function body(request: Request): Promise<Record<string, unknown>> {
   );
   return parsed;
 }
-export async function respond(work: () => Promise<unknown>) {
-  const scope: { id?: string } = {};
-  return requestScope.run(scope, () => respondIn(scope, work));
-}
-async function respondIn(scope: { id?: string }, work: () => Promise<unknown>) {
+export async function respond(work: (scope: RequestScope) => Promise<unknown>) {
+  const scope: RequestScope = {};
   try {
-    const data = await work();
+    const data = await work(scope);
     return NextResponse.json(data, {
       headers: {
         "Cache-Control": "private, no-store",
