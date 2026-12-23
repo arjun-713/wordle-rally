@@ -78,6 +78,12 @@ function waitForNetwork(ms: number) {
     window.addEventListener("online", done);
   });
 }
+// True as soon as the saved-board check gets a real answer, false if the pause
+// runs out first.
+function answersFirst(check: Promise<unknown>, pause: Promise<void>) {
+  const paused = pause.then(() => false);
+  return Promise.race([check.then((board) => (board ? true : paused)), paused]);
+}
 // A lost reply may still have been committed. These helpers read the durable
 // room state so a retry can adopt the saved result instead of resubmitting.
 function hasGuess(
@@ -377,6 +383,7 @@ export default function RoomClient({ code }: { code: string }) {
       requestId = newRequestId(),
       deadline = Date.now() + GUESS_RETRY_WINDOW_MS;
     const remaining = () => Math.max(0, deadline - Date.now());
+    let quickResend = true;
     for (let attempt = 0; remaining() > 0; attempt++) {
       try {
         const next = await api<PublicRoom>(
@@ -435,21 +442,27 @@ export default function RoomClient({ code }: { code: string }) {
         const storageTrouble =
           error instanceof ApiError &&
           (error.code === "STORAGE_SLOW" || error.code === "ROOM_BUSY");
-        const [fresh] = await Promise.all([
+        const check: Promise<PublicRoom | null> =
           storageTrouble || !navigator.onLine
-            ? null
+            ? Promise.resolve(null)
             : freshRoom(Math.min(GUESS_RECOVERY_MS, remaining())).catch(
                 () => null,
-              ),
-          waitForNetwork(
-            Math.min(
-              remaining(),
-              GUESS_RETRY_DELAYS[
-                Math.min(attempt, GUESS_RETRY_DELAYS.length - 1)
-              ],
-            ),
+              );
+        const pause = waitForNetwork(
+          Math.min(
+            remaining(),
+            GUESS_RETRY_DELAYS[
+              Math.min(attempt, GUESS_RETRY_DELAYS.length - 1)
+            ],
           ),
-        ]);
+        );
+        // If the check gets through after a dropped connection, the network is
+        // back: resend now. Once per guess, so failures can't become a loop.
+        const dropped = error instanceof ApiError && error.status === 0;
+        if (dropped && quickResend && (await answersFirst(check, pause)))
+          quickResend = false;
+        else await pause;
+        const fresh = await check;
         if (
           fresh &&
           (hasGuess(fresh, word, round, attemptsBefore) ||

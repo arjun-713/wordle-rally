@@ -35,6 +35,26 @@ export function newRequestId(): string {
 // memory only; it lets a stalled request be retried without cookies.
 let authToken: string | null = null;
 
+// Safari only gives up on a dead connection after a request has sat on it,
+// unanswered, for about 12 seconds; cancelling every stalled request restarts
+// that clock and doubles the wait. So one timed-out request at a time is left
+// open while its caller retries. Any reply, or its own failure, releases it.
+export const PARK_MS = 20000;
+let parked: AbortController | null = null;
+function park(controller: AbortController) {
+  parked = controller;
+  const timer = setTimeout(() => {
+    if (parked === controller) unpark();
+  }, PARK_MS);
+  // Never hold a Node test process open; browsers return a plain number.
+  (timer as { unref?: () => void }).unref?.();
+}
+function unpark() {
+  const controller = parked;
+  parked = null;
+  controller?.abort();
+}
+
 type Attempt = { credentials: RequestCredentials; token?: string };
 
 async function send<T>(
@@ -57,6 +77,8 @@ async function send<T>(
       cache: "no-store",
       signal,
     });
+    // The network is answering again, so nothing needs to stay parked.
+    unpark();
     const issued = response.headers?.get("x-rally-auth");
     if (issued) authToken = issued;
     json = await response.json();
@@ -103,11 +125,11 @@ export async function api<T>(
     let rescued = false;
     let lastError: unknown;
     const timers: ReturnType<typeof setTimeout>[] = [];
-    const finish = (outcome: () => void) => {
+    const finish = (outcome: () => void, keep?: AbortController) => {
       if (settled) return;
       settled = true;
       timers.forEach(clearTimeout);
-      controllers.forEach((c) => c.abort());
+      controllers.forEach((c) => c !== keep && c.abort());
       signal?.removeEventListener("abort", cancel);
       outcome();
     };
@@ -120,6 +142,7 @@ export async function api<T>(
       send<T>(url, data, attempt, controller.signal).then(
         (value) => finish(() => resolve(value)),
         (error) => {
+          if (parked === controller) parked = null;
           running--;
           lastError = error;
           // The server answered: that answer stands.
@@ -142,9 +165,15 @@ export async function api<T>(
     if (options.rescueAfterMs !== undefined)
       timers.push(setTimeout(rescue, options.rescueAfterMs));
     timers.push(
-      setTimeout(
-        () =>
-          finish(() =>
+      setTimeout(() => {
+        // Only a request that is safe to send twice may outlive its caller.
+        const main =
+          options.rescueAfterMs !== undefined && !parked
+            ? controllers[0]
+            : undefined;
+        if (main && !settled) park(main);
+        finish(
+          () =>
             reject(
               new ApiError(
                 "This request took too long. Please try again.",
@@ -152,9 +181,9 @@ export async function api<T>(
                 "REQUEST_TIMEOUT",
               ),
             ),
-          ),
-        timeoutMs,
-      ),
+          main,
+        );
+      }, timeoutMs),
     );
   });
 }

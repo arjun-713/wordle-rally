@@ -120,3 +120,34 @@ test("requests that aren't safe to repeat are never rescued", async (t) => {
   );
   assert.equal(calls.length, 1);
 });
+
+test("one timed-out request stays open so the browser can spot a dead connection", async (t) => {
+  stubFetch(t, () => reply({ ok: 1 }));
+  await api("/api/rooms/ABCDEF");
+  t.mock.restoreAll();
+  let back = false;
+  const calls = stubFetch(t, () => (back ? reply({ ok: 1 }) : "hang"));
+  const attempt = () =>
+    api("/api/rooms/ABCDEF", undefined, undefined, 60, { rescueAfterMs: 20 });
+  const timedOut = (e: unknown) =>
+    e instanceof ApiError && e.code === "REQUEST_TIMEOUT";
+  await assert.rejects(attempt(), timedOut);
+  await assert.rejects(attempt(), timedOut);
+  // Two attempts, each with a backup: only the very first request survives.
+  assert.deepEqual(
+    calls.map((c) => c.aborted()),
+    [false, true, true, true],
+  );
+  // The network answers again, so the leftover request is released.
+  back = true;
+  await attempt();
+  assert.equal(calls[0].aborted(), true);
+});
+
+test("a timed-out request that isn't safe to repeat is cancelled", async (t) => {
+  const calls = stubFetch(t, () => "hang");
+  await assert.rejects(
+    api("/api/rooms/ABCDEF", { action: "start" }, undefined, 40),
+  );
+  assert.equal(calls[0].aborted(), true);
+});
