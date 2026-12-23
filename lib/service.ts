@@ -708,7 +708,13 @@ export async function roomAction(
           "Fast Fingers has no rounds to skip.",
         );
         const round = room.rounds[room.round];
-        requireGame(round && !round.ended, "This round has already ended.");
+        // A late copy of a vote must not count towards the next round.
+        requireGame(
+          round &&
+            !round.ended &&
+            (input.round === undefined || input.round === room.round),
+          "This round has already ended.",
+        );
         round.skipVotes ??= [];
         if (!round.skipVotes.includes(id)) round.skipVotes.push(id);
         const activePlayers = room.players.filter((p) => p.active);

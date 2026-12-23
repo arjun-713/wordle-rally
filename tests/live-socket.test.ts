@@ -111,6 +111,52 @@ for (const mode of ["solo", "daily"])
     assert.equal(next.guesses.length, 2);
   });
 
+test("every room button has the same effect when it arrives twice", async () => {
+  const ids = [player(), player(), player()];
+  const { code } = await createRoom(ids[0], {
+    name: "Host",
+    config: { mode: "free", players: 3, rounds: 2, seconds: 0 },
+  });
+  const url = `/api/rooms/${code}`;
+  // Two copies at once. At least one is accepted; the other may be refused.
+  const twice = async (id: string, data: object) => {
+    const replies = await Promise.all([ask(id, url, data), ask(id, url, data)]);
+    assert.ok(
+      replies.some((r) => r.status === 200),
+      JSON.stringify(replies.map((r) => r.body)),
+    );
+    return saved(code);
+  };
+  await twice(ids[1], { action: "join", name: "Two" });
+  let room = await twice(ids[2], { action: "join", name: "Three" });
+  assert.equal(room.players.length, 3);
+  room = await twice(ids[0], { action: "start" });
+  assert.equal(room.status, "playing");
+  assert.equal(room.rounds.length, 2);
+  const { matchId } = room;
+  const skip = { action: "voteSkip", round: 0, match: 0, matchId };
+  room = await twice(ids[0], skip);
+  assert.deepEqual(room.rounds[0].skipVotes, [ids[0]]);
+  room = await twice(ids[1], skip);
+  assert.equal(room.rounds[0].ended, true);
+  room = await twice(ids[0], { action: "next", round: 0, match: 0, matchId });
+  assert.equal(room.round, 1);
+  // A vote for the last round that turns up late doesn't touch this one.
+  assert.equal((await ask(ids[1], url, skip)).status, 400);
+  room = await saved(code);
+  assert.deepEqual(room.rounds[1].skipVotes ?? [], []);
+  room = await twice(ids[1], { action: "voteban", target: ids[2] });
+  assert.deepEqual(room.banVotes?.[ids[2]], [ids[1]]);
+  room = await twice(ids[0], { action: "kick", target: ids[2] });
+  assert.equal(room.players.filter((p) => p.active).length, 2);
+  for (const id of ids.slice(0, 2)) await twice(id, { ...skip, round: 1 });
+  room = await twice(ids[0], { action: "replay" });
+  assert.equal(room.status, "lobby");
+  assert.equal(room.players.length, 2);
+  room = await twice(ids[1], { action: "leave" });
+  assert.equal(room.players.length, 1);
+});
+
 test("two copies of a create request make one room", async () => {
   const id = player(),
     data = {

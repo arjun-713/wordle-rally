@@ -22,7 +22,6 @@ import {
   isGuessRejection,
   isRetryableActionError,
   newRequestId,
-  RESCUE,
 } from "@/lib/client-api";
 import type { Config, Player, PublicRoom, RoomSyncReply } from "@/lib/types";
 import { MODES } from "@/lib/types";
@@ -49,8 +48,6 @@ import { TopNav } from "./navigation";
 import { api, Modal, Rules, savedName, saveName } from "./shared";
 import { finalConfig, RoomConfigFields, sameConfig } from "./room-config";
 const ACTION_TIMEOUT_MS = 8000;
-// Buttons can't be sent twice, so give up sooner, check, and resend.
-const BUTTON_TIMEOUT_MS = 4000;
 // A warm server answers in ~80ms. The first try allows for a cold start
 // (~2s); later tries are short so a dead connection is retried quickly.
 const GUESS_FIRST_TIMEOUT_MS = 6000;
@@ -157,6 +154,13 @@ function actionApplied(room: PublicRoom, data: Record<string, unknown>) {
         !room.players.some(
           (player) => player.id === String(data.target) && player.active,
         ) || !!room.banVotes?.[String(data.target)]?.includes(room.me)
+      );
+    case "voteSkip":
+      return (
+        room.status === "finished" ||
+        room.round > Number(data.round) ||
+        !!room.current?.ended ||
+        !!room.current?.skipVotes?.includes(room.me)
       );
     case "configure":
       return sameConfig(room.config, data.config as Config);
@@ -269,7 +273,6 @@ export default function RoomClient({ code }: { code: string }) {
           undefined,
           controller.signal,
           POLL_TIMEOUT_MS,
-          RESCUE,
         );
         if (stopped || attempt !== epoch) return;
         failures = 0;
@@ -363,7 +366,6 @@ export default function RoomClient({ code }: { code: string }) {
         undefined,
         undefined,
         timeout,
-        { rescueAfterMs: Math.min(RESCUE.rescueAfterMs, timeout / 2) },
       );
       apply(next);
       return currentRef.current ?? next;
@@ -402,7 +404,6 @@ export default function RoomClient({ code }: { code: string }) {
             remaining(),
           ),
           // Safe to send twice: the request ID makes the second a no-op.
-          RESCUE,
         );
         apply(next);
         setRecovering(false);
@@ -493,7 +494,6 @@ export default function RoomClient({ code }: { code: string }) {
           { action: "chat", text, requestId },
           undefined,
           ACTION_TIMEOUT_MS,
-          RESCUE,
         );
         apply(next);
         return null;
@@ -516,7 +516,7 @@ export default function RoomClient({ code }: { code: string }) {
           `/api/rooms/${code}`,
           data,
           undefined,
-          BUTTON_TIMEOUT_MS,
+          ACTION_TIMEOUT_MS,
         );
         apply(next);
         return next;
@@ -1205,6 +1205,7 @@ export default function RoomClient({ code }: { code: string }) {
                               onClick={() =>
                                 void action({
                                   action: "voteSkip",
+                                  round: room.round,
                                   match: room.match ?? 0,
                                   matchId: room.matchId,
                                 })

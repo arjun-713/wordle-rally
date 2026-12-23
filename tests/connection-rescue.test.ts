@@ -73,8 +73,7 @@ test("a stalled request is rescued on the cookie-free connection with the token"
   assert.equal(calls[0].credentials, "same-origin");
   assert.equal(calls[1].credentials, "omit");
   assert.ok(verifyAuth(calls[1].token!), "rescue carries a valid token");
-  // Left open so the browser can notice the dead connection.
-  assert.equal(calls[0].aborted(), false);
+  assert.ok(calls[0].aborted(), "a stalled write is cancelled");
 });
 
 test("a dead connection fails over at once; a real server answer stands", async (t) => {
@@ -110,19 +109,7 @@ test("a dead connection fails over at once; a real server answer stands", async 
   assert.equal(calls.length, 1);
 });
 
-test("requests that aren't safe to repeat are never rescued", async (t) => {
-  stubFetch(t, () => reply({ ok: 1 }));
-  await api("/api/rooms/ABCDEF");
-  t.mock.restoreAll();
-  const calls = stubFetch(t, () => "hang");
-  await assert.rejects(
-    api("/api/rooms/ABCDEF", { action: "start" }, undefined, 100),
-    (e: unknown) => e instanceof ApiError && e.code === "REQUEST_TIMEOUT",
-  );
-  assert.equal(calls.length, 1);
-});
-
-test("one timed-out request stays open so the browser can spot a dead connection", async (t) => {
+test("one timed-out read stays open so the browser can spot a dead connection", async (t) => {
   stubFetch(t, () => reply({ ok: 1 }));
   await api("/api/rooms/ABCDEF");
   t.mock.restoreAll();
@@ -142,14 +129,6 @@ test("one timed-out request stays open so the browser can spot a dead connection
   // The network answers again, so the leftover request is released.
   back = true;
   await attempt();
-  assert.equal(calls[0].aborted(), true);
-});
-
-test("a timed-out request that isn't safe to repeat is cancelled", async (t) => {
-  const calls = stubFetch(t, () => "hang");
-  await assert.rejects(
-    api("/api/rooms/ABCDEF", { action: "start" }, undefined, 40),
-  );
   assert.equal(calls[0].aborted(), true);
 });
 
@@ -260,34 +239,4 @@ test("leaving the page cancels every route", async (t) => {
   setTimeout(() => leave.abort(), 40);
   await assert.rejects(pending, (e: Error) => e.name === "AbortError");
   assert.ok(calls.every((c) => c.aborted()));
-});
-
-test("a button is sent once: over the WebSocket alone while the connection is dead", async (t) => {
-  await prime(t);
-  const sent = stubSocket(t, { status: 200, body: { via: "socket" } });
-  let alive = false;
-  const calls = stubFetch(t, () => (alive ? reply({ via: "main" }) : "hang"));
-  const press = () =>
-    api("/api/rooms/ABCDEF", { action: "next" }, undefined, 60);
-  // First press: nothing has gone wrong yet, so it waits and then gives up.
-  await assert.rejects(press());
-  assert.equal(calls.length, 1);
-  assert.equal(sent.length, 0);
-  // Now the connection is known to be dead.
-  assert.deepEqual(await press(), { via: "socket" });
-  assert.equal(calls.length, 1);
-  assert.equal(sent.length, 1);
-  alive = true;
-});
-
-test("a button falls back to the usual connection only if the WebSocket never opened", async (t) => {
-  await prime(t);
-  stubSocket(t, "fails");
-  let alive = false;
-  stubFetch(t, () => (alive ? reply({ via: "main" }) : "hang"));
-  const press = () =>
-    api("/api/rooms/ABCDEF", { action: "next" }, undefined, 60);
-  await assert.rejects(press());
-  alive = true;
-  assert.deepEqual(await press(), { via: "main" });
 });
