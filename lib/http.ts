@@ -45,8 +45,7 @@ export function verifyAuth(token: string, now = Date.now()): string | null {
     : null;
 }
 // The identity resolved for the current request, so respond() can attach a
-// fresh token. (Passed explicitly: request-scoped AsyncLocalStorage worked
-// under `next start` but not in Vercel's runtime.)
+// fresh token. Passed explicitly so each route shows where it comes from.
 export type RequestScope = { id?: string };
 export async function identity(scope?: RequestScope): Promise<string> {
   const resolved = (id: string) => {
