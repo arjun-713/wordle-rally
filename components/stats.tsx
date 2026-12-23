@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, LoaderCircle } from "lucide-react";
 import type { StatsBook } from "@/lib/types";
+import { RESCUE } from "@/lib/client-api";
 import { api } from "./shared";
 import { TopNav } from "./navigation";
 const labels = {
@@ -17,7 +18,15 @@ export default function StatsClient() {
   async function load() {
     setError("");
     try {
-      setBook(await api<StatsBook>("/api/stats"));
+      setBook(
+        await api<StatsBook>(
+          "/api/stats",
+          undefined,
+          undefined,
+          undefined,
+          RESCUE,
+        ),
+      );
     } catch (error) {
       setError((error as Error).message);
     }

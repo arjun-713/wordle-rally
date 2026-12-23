@@ -3,9 +3,9 @@ import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { GET } from "../app/api/live/route";
 import { issueAuth, verifyAuth } from "../lib/http";
-import { answerSocket } from "../lib/room-api";
+import { answerSocket } from "../lib/api-handlers";
 import { read } from "../lib/store";
-import type { PublicRoom, Room } from "../lib/types";
+import type { PublicRoom, PublicSoloGame, Room } from "../lib/types";
 import { createRoom, roomAction } from "./room-client";
 
 const player = () => randomBytes(16).toString("hex");
@@ -60,29 +60,71 @@ test("the socket reads rooms like the ordinary route and hides rivals' words", a
   assert.equal((await ask(player(), `${url}?fresh=1`)).status, 403);
 });
 
-test("the socket refuses anything but signed, repeatable room requests", async () => {
+test("the socket needs a valid signature and applies the usual rules", async () => {
   const { ids, url } = await playing();
-  const status = async (message: string) =>
-    (await answerSocket(message, "")).status;
+  const status = async (message: unknown) =>
+    (
+      await answerSocket(
+        typeof message === "string" ? message : JSON.stringify(message),
+        "",
+      )
+    ).status;
   const token = issueAuth(ids[0]);
   assert.equal(await status("nonsense"), 400);
   assert.equal(await status("null"), 401);
-  assert.equal(await status(JSON.stringify({ url })), 401);
-  assert.equal(await status(JSON.stringify({ url, token: `${token}x` })), 401);
-  assert.equal(await status(JSON.stringify({ url: "/api/solo", token })), 404);
+  assert.equal(await status({ url }), 401);
+  assert.equal(await status({ url, token: `${token}x` }), 401);
+  assert.equal(await status({ token }), 400);
+  assert.equal(await status({ url, token, data: [] }), 400);
+  assert.equal(await status({ url: "/api/live", token }), 404);
   assert.equal(await status("x".repeat(5000)), 413);
-  // Host controls and requests without an ID stay on the ordinary route.
-  assert.equal((await ask(ids[0], url, { action: "next" })).status, 400);
-  assert.equal(
-    (await ask(ids[0], url, { action: "guess", word: "crane" })).status,
-    400,
-  );
-  const bad = await ask(ids[0], url, {
-    action: "guess",
-    word: "qzxvk",
-    requestId: randomUUID(),
-  });
+  // Host controls still belong to the host.
+  const rival = await ask(ids[1], url, { action: "kick", target: ids[0] });
+  assert.equal(rival.status, 403);
+  const bad = await ask(ids[0], url, { action: "guess", word: "qzxvk" });
   assert.equal((bad.body as { code?: string }).code, "INVALID_GUESS");
+});
+
+for (const mode of ["solo", "daily"])
+  test(`a resent ${mode} guess counts once, and a real repeat is still refused`, async () => {
+    const id = player(),
+      url = `/api/${mode}`;
+    const game = (await ask(id, url, { action: "start" }))
+      .body as PublicSoloGame;
+    const [first, second] = ["crane", "slate", "pious"].filter(
+      (word) => word !== game.answer,
+    );
+    const guess = (word: string, turn: number) =>
+      ask(id, url, { action: "guess", word, gameId: game.id, turn });
+    // Two copies at once, then a late one.
+    const both = await Promise.all([guess(first, 0), guess(first, 0)]);
+    assert.deepEqual(
+      both.map((r) => r.status),
+      [200, 200],
+    );
+    const late = (await guess(first, 0)).body as PublicSoloGame;
+    assert.equal(late.guesses.length, 1);
+    // The player typing the same word again is a different request.
+    const again = await guess(first, 1);
+    assert.equal((again.body as { code?: string }).code, "DUPLICATE_GUESS");
+    const next = (await guess(second, 1)).body as PublicSoloGame;
+    assert.equal(next.guesses.length, 2);
+  });
+
+test("two copies of a create request make one room", async () => {
+  const id = player(),
+    data = {
+      name: "Host",
+      config: { mode: "duel", players: 2, rounds: 1, seconds: 0 },
+      requestId: randomUUID(),
+    };
+  const [a, b] = await Promise.all([
+    ask(id, "/api/rooms", data),
+    ask(id, "/api/rooms", data),
+  ]);
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.equal((a.body as PublicRoom).code, (b.body as PublicRoom).code);
 });
 
 test("the endpoint only accepts sockets opened by this site", async () => {

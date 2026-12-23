@@ -401,7 +401,9 @@ test("a lost sixth-guess response recovers the saved loss once; an unsaved reque
     await expect(page.locator(".result-word h2")).toHaveText(
       fixture.answer.toUpperCase(),
     );
-    expect(posts).toBe(1);
+    // The original, plus at most one backup copy; "played" below proves they
+    // counted once.
+    expect(posts).toBeLessThanOrEqual(2);
     expect(
       (await (await page.request.get("/api/solo")).json()).stats.played,
     ).toBe(1);

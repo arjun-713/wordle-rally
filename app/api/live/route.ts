@@ -1,6 +1,6 @@
 import { upgradeWebSocket } from "@vercel/functions";
 import { requireSameSite, respond } from "@/lib/http";
-import { answerSocket, clientIp } from "@/lib/room-api";
+import { answerSocket, clientIp } from "@/lib/api-handlers";
 export const runtime = "nodejs";
 export const maxDuration = 15;
 // Long enough for a slow phone to finish connecting, short enough that an

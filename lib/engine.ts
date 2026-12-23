@@ -255,6 +255,19 @@ export function submitGuess(
   return guess;
 }
 
+// A resend of a solo guess that was already saved: the client says how many
+// guesses it had before this one, and exactly this word has been added since.
+export function guessAlreadySaved(
+  guesses: Guess[],
+  input: Record<string, unknown>,
+) {
+  return (
+    guesses.length > 0 &&
+    input.turn === guesses.length - 1 &&
+    typeof input.word === "string" &&
+    guesses.at(-1)!.word === input.word.toLowerCase()
+  );
+}
 export function evaluateGuess(
   guesses: Guess[],
   word: string,

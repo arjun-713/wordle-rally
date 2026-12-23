@@ -12,7 +12,7 @@ import type { Config, PublicRoom } from "@/lib/types";
 import { api, Modal, Rules, savedName, saveName } from "./shared";
 import { TopNav } from "./navigation";
 import { defaultConfig, finalConfig, RoomConfigFields } from "./room-config";
-import { isRetryableActionError, newRequestId } from "@/lib/client-api";
+import { isRetryableActionError, newRequestId, RESCUE } from "@/lib/client-api";
 
 // One request ID for every attempt: if a reply is lost after the room was
 // made, the retry returns that room instead of creating a second one.
@@ -25,6 +25,7 @@ async function createWithRetry(data: { name: string; config: unknown }) {
         { ...data, requestId },
         undefined,
         8000,
+        RESCUE,
       );
     } catch (error) {
       if (!isRetryableActionError(error) || attempt >= 2) throw error;

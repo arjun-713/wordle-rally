@@ -1,11 +1,20 @@
 import { randomInt } from "node:crypto";
 import guesses from "@/data/guesses.json";
-import { evaluateGuess, GameError, requireGame } from "./engine";
+import {
+  evaluateGuess,
+  GameError,
+  guessAlreadySaved,
+  requireGame,
+} from "./engine";
 import { dailyPuzzle } from "./words";
 import { compareAndSet, read } from "./store";
 import { parseStats, recordPuzzle, statsKey } from "./stats";
 import type { SoloGame, PublicSoloGame } from "./types";
 const valid = new Set(guesses);
+function publicDaily(game: SoloGame): PublicSoloGame {
+  const { answer, ...publicGame } = game;
+  return { ...publicGame, ...(game.status !== "playing" ? { answer } : {}) };
+}
 export async function dailyAction(
   id: string,
   input: Record<string, unknown> = { action: "start" },
@@ -56,6 +65,7 @@ export async function dailyAction(
         "A new day has started. Refresh for today’s puzzle.",
         409,
       );
+      if (guessAlreadySaved(game.guesses, input)) return publicDaily(game);
       requireGame(
         game.status === "playing",
         "You’ve finished today’s challenge. Come back tomorrow.",
@@ -89,8 +99,7 @@ export async function dailyAction(
         continue;
       }
     }
-    const { answer, ...publicGame } = game;
-    return { ...publicGame, ...(game.status !== "playing" ? { answer } : {}) };
+    return publicDaily(game);
   }
   throw new GameError(
     "Your daily puzzle is busy in another tab. Refresh and try again.",

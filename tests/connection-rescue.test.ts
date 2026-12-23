@@ -178,12 +178,10 @@ function stubSocket(t: test.TestContext, reply: unknown | "fails" | "hangs") {
   Object.assign(globalThis, {
     WebSocket: FakeSocket,
     location: { origin: "https://rally.test" },
-    localStorage: { getItem: () => "1" },
   });
   t.after(() => {
     globalThis.WebSocket = real;
     delete (globalThis as any).location;
-    delete (globalThis as any).localStorage;
   });
   return sent;
 }
@@ -262,4 +260,34 @@ test("leaving the page cancels every route", async (t) => {
   setTimeout(() => leave.abort(), 40);
   await assert.rejects(pending, (e: Error) => e.name === "AbortError");
   assert.ok(calls.every((c) => c.aborted()));
+});
+
+test("a button is sent once: over the WebSocket alone while the connection is dead", async (t) => {
+  await prime(t);
+  const sent = stubSocket(t, { status: 200, body: { via: "socket" } });
+  let alive = false;
+  const calls = stubFetch(t, () => (alive ? reply({ via: "main" }) : "hang"));
+  const press = () =>
+    api("/api/rooms/ABCDEF", { action: "next" }, undefined, 60);
+  // First press: nothing has gone wrong yet, so it waits and then gives up.
+  await assert.rejects(press());
+  assert.equal(calls.length, 1);
+  assert.equal(sent.length, 0);
+  // Now the connection is known to be dead.
+  assert.deepEqual(await press(), { via: "socket" });
+  assert.equal(calls.length, 1);
+  assert.equal(sent.length, 1);
+  alive = true;
+});
+
+test("a button falls back to the usual connection only if the WebSocket never opened", async (t) => {
+  await prime(t);
+  stubSocket(t, "fails");
+  let alive = false;
+  stubFetch(t, () => (alive ? reply({ via: "main" }) : "hang"));
+  const press = () =>
+    api("/api/rooms/ABCDEF", { action: "next" }, undefined, 60);
+  await assert.rejects(press());
+  alive = true;
+  assert.deepEqual(await press(), { via: "main" });
 });

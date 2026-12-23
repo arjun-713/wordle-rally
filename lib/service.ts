@@ -182,13 +182,13 @@ export async function createRoom(
   // gets the room it already made, instead of a second empty room.
   const requestId = cleanRequestId(input.requestId);
   const createdKey = requestId ? `rally:create:${id}:${requestId}` : null;
-  if (createdKey) {
-    const existing = await read(createdKey);
-    if (existing) {
-      const raw = await read(roomKey(existing));
-      if (raw) return publicRoom(JSON.parse(raw), id);
-    }
-  }
+  const alreadyMade = async () => {
+    const existing = createdKey && (await read(createdKey));
+    const raw = existing && (await read(roomKey(existing)));
+    return raw ? publicRoom(JSON.parse(raw), id) : null;
+  };
+  const made = await alreadyMade();
+  if (made) return made;
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   for (let i = 0; i < 10; i++) {
     const code = Array.from(
@@ -225,6 +225,9 @@ export async function createRoom(
       ])
     )
       return publicRoom(room, id);
+    // Either the code is taken, or a copy of this request got here first.
+    const twin = await alreadyMade();
+    if (twin) return twin;
   }
   throw new GameError("Could not create a room. Please try again.", 503);
 }

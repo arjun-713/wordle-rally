@@ -2,7 +2,13 @@ import { randomUUID, randomInt } from "node:crypto";
 import { difficulty, pools } from "./words";
 import { parseStats, recordPuzzle, statsKey } from "./stats";
 import guesses from "@/data/guesses.json";
-import { evaluateGuess, GameError, requireGame, selectWords } from "./engine";
+import {
+  evaluateGuess,
+  GameError,
+  guessAlreadySaved,
+  requireGame,
+  selectWords,
+} from "./engine";
 import { read, compareAndSet } from "./store";
 import type { SoloGame, PublicSoloGame } from "./types";
 const valid = new Set(guesses);
@@ -63,6 +69,7 @@ export async function soloAction(
         "This puzzle changed in another tab. Refresh to continue.",
         409,
       );
+      if (guessAlreadySaved(game.guesses, input)) return publicSolo(game);
       requireGame(
         game.status === "playing",
         "This puzzle is over. Choose Next word to keep playing.",

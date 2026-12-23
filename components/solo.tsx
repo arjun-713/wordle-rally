@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, CircleHelp, LoaderCircle, Shuffle } from "lucide-react";
 import type { Difficulty, PublicSoloGame } from "@/lib/types";
-import { isGuessRejection } from "@/lib/client-api";
+import { isGuessRejection, RESCUE } from "@/lib/client-api";
 import { api, Modal, Rules } from "./shared";
 import { TopNav } from "./navigation";
 import { holdKeyboard, WordPlay } from "./word-play";
@@ -36,7 +36,16 @@ export default function SoloClient({ daily = false }: { daily?: boolean }) {
   );
   const refresh = useCallback(async () => {
     try {
-      apply(await api<PublicSoloGame>(endpoint, { action: "start" }));
+      const start = { action: "start" };
+      apply(
+        await api<PublicSoloGame>(
+          endpoint,
+          start,
+          undefined,
+          undefined,
+          RESCUE,
+        ),
+      );
       setError("");
     } catch (e) {
       setError((e as Error).message);
@@ -50,7 +59,13 @@ export default function SoloClient({ daily = false }: { daily?: boolean }) {
   useEffect(() => {
     const sync = () => {
       if (document.visibilityState !== "visible" || sending.current) return;
-      void api<PublicSoloGame | null>(endpoint)
+      void api<PublicSoloGame | null>(
+        endpoint,
+        undefined,
+        undefined,
+        undefined,
+        RESCUE,
+      )
         .then((next) => {
           if (next) apply(next);
         })
@@ -88,11 +103,19 @@ export default function SoloClient({ daily = false }: { daily?: boolean }) {
     setError("");
     try {
       apply(
-        await api<PublicSoloGame>(endpoint, {
-          ...input,
-          difficulty: level,
-          gameId: game?.id,
-        }),
+        await api<PublicSoloGame>(
+          endpoint,
+          {
+            ...input,
+            difficulty: level,
+            gameId: game?.id,
+            turn: game?.guesses.length,
+          },
+          undefined,
+          undefined,
+          // The turn number makes a guess safe to send twice.
+          input.action === "guess" ? RESCUE : {},
+        ),
       );
       return true;
     } catch (e) {
@@ -103,7 +126,13 @@ export default function SoloClient({ daily = false }: { daily?: boolean }) {
       ) {
         setCheckingSaved(true);
         try {
-          const current = await api<PublicSoloGame | null>(endpoint);
+          const current = await api<PublicSoloGame | null>(
+            endpoint,
+            undefined,
+            undefined,
+            undefined,
+            RESCUE,
+          );
           if (current) {
             apply(current);
             if (

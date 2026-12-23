@@ -70,6 +70,12 @@ const unreachable = () =>
     0,
     "NETWORK_ERROR",
   );
+// The WebSocket never opened, so the server can't have seen the request.
+class NotSent extends ApiError {
+  constructor() {
+    super(unreachable().message, 0, "NETWORK_ERROR");
+  }
+}
 const refused = (
   status: number,
   json: { error?: string; code?: string } | null,
@@ -80,13 +86,11 @@ const refused = (
     json?.code,
   );
 
-const socketEnabled = () => {
-  try {
-    return localStorage.getItem("rally-socket") === "1";
-  } catch {
-    return false;
-  }
-};
+// What the WebSocket endpoint can answer (see lib/api-handlers.ts).
+const socketServes = (url: string) =>
+  typeof location !== "undefined" &&
+  typeof WebSocket !== "undefined" &&
+  /^\/api\/(rooms|solo|daily|stats)\b/.test(url);
 // Sends one request over its own WebSocket. Browsers open a new connection for
 // every socket, so it works however recently the last blip was.
 function sendBySocket<T>(
@@ -97,19 +101,23 @@ function sendBySocket<T>(
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     let socket: WebSocket;
+    let sent = false;
     try {
       socket = new WebSocket(
         `${location.origin.replace(/^http/, "ws")}/api/live`,
       );
     } catch {
-      return reject(unreachable());
+      return reject(new NotSent());
     }
     const stop = () => {
-      reject(unreachable());
+      reject(sent ? unreachable() : new NotSent());
       socket.close();
     };
     signal.addEventListener("abort", stop, { once: true });
-    socket.onopen = () => socket.send(JSON.stringify({ url, data, token }));
+    socket.onopen = () => {
+      sent = true;
+      socket.send(JSON.stringify({ url, data, token }));
+    };
     socket.onerror = socket.onclose = stop;
     socket.onmessage = (event) => {
       try {
@@ -169,7 +177,13 @@ async function send<T>(
 // also goes out over a WebSocket. If that fails or is slow to answer, it goes
 // out once more without cookies, which Chrome sends on a separate connection.
 // The first reply wins and the others are cancelled.
+//
+// Anything else (a button such as "Next round") must only be sent once. It
+// uses the shared connection, or the WebSocket alone while that one is known
+// to be dead.
 const SOCKET_WAIT_MS = 1500;
+// Normal replies take ~80ms, a cold server ~2s.
+export const RESCUE = { rescueAfterMs: 1200 };
 export async function api<T>(
   url: string,
   data?: unknown,
@@ -188,7 +202,7 @@ export async function api<T>(
     const backups: AbortController[] = [];
     const timers: ReturnType<typeof setTimeout>[] = [];
     let settled = false;
-    let mainWaiting = true;
+    let mainWaiting = false;
     let running = 0;
     let rescued = false;
     let plain = false;
@@ -199,9 +213,9 @@ export async function api<T>(
       backups.forEach((c) => c.abort());
       signal?.removeEventListener("abort", cancel);
       // Finished some other way while the shared connection stayed silent.
-      const stalled = repeatable && mainWaiting && !cancelled;
+      const stalled = mainWaiting && !cancelled;
       if (stalled) mainStalled = true;
-      if (stalled && !parked) park(main);
+      if (stalled && repeatable && !parked) park(main);
       else main.abort();
       outcome();
     };
@@ -238,7 +252,7 @@ export async function api<T>(
     const rescue = () => {
       if (rescued || settled || !repeatable || !authToken) return;
       rescued = true;
-      if (!socketEnabled()) return withoutCookies();
+      if (!socketServes(url)) return withoutCookies();
       timers.push(setTimeout(withoutCookies, SOCKET_WAIT_MS));
       start(sendBySocket<T>(url, data, authToken, backup()), withoutCookies);
     };
@@ -248,14 +262,23 @@ export async function api<T>(
       const attempt: Attempt = { credentials: "omit", token: authToken };
       start(send<T>(url, data, attempt, backup()), () => {});
     };
-    start(
-      send<T>(url, data, { credentials: "same-origin" }, main.signal),
-      rescue,
-      () => {
-        mainWaiting = false;
-        if (parked === main) parked = null;
-      },
-    );
+    const usual = () => {
+      mainWaiting = true;
+      start(
+        send<T>(url, data, { credentials: "same-origin" }, main.signal),
+        rescue,
+        () => {
+          mainWaiting = false;
+          if (parked === main) parked = null;
+        },
+      );
+    };
+    if (!repeatable && mainStalled && authToken && socketServes(url)) {
+      const only = sendBySocket<T>(url, data, authToken, backup());
+      let unsent = false;
+      only.catch((error) => (unsent = error instanceof NotSent));
+      start(only, () => unsent && usual());
+    } else usual();
     if (repeatable)
       timers.push(setTimeout(rescue, mainStalled ? 0 : rescueAfterMs));
     timers.push(

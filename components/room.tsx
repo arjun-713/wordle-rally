@@ -22,6 +22,7 @@ import {
   isGuessRejection,
   isRetryableActionError,
   newRequestId,
+  RESCUE,
 } from "@/lib/client-api";
 import type { Config, Player, PublicRoom, RoomSyncReply } from "@/lib/types";
 import { MODES } from "@/lib/types";
@@ -48,14 +49,14 @@ import { TopNav } from "./navigation";
 import { api, Modal, Rules, savedName, saveName } from "./shared";
 import { finalConfig, RoomConfigFields, sameConfig } from "./room-config";
 const ACTION_TIMEOUT_MS = 8000;
+// Buttons can't be sent twice, so give up sooner, check, and resend.
+const BUTTON_TIMEOUT_MS = 4000;
 // A warm server answers in ~80ms. The first try allows for a cold start
 // (~2s); later tries are short so a dead connection is retried quickly.
 const GUESS_FIRST_TIMEOUT_MS = 6000;
 const GUESS_TIMEOUT_MS = 4000;
 const GUESS_RECOVERY_MS = 1500;
 const POLL_TIMEOUT_MS = 6000;
-// No reply this long (normal is ~80ms): also send it over a new connection.
-const RESCUE_AFTER_MS = 1200;
 const ACTION_RETRY_DELAYS = [250, 750, 1500];
 const GUESS_RETRY_DELAYS = [250, 500, 1000, 1000];
 // How long a guess keeps retrying by itself before handing back to the
@@ -268,7 +269,7 @@ export default function RoomClient({ code }: { code: string }) {
           undefined,
           controller.signal,
           POLL_TIMEOUT_MS,
-          { rescueAfterMs: RESCUE_AFTER_MS },
+          RESCUE,
         );
         if (stopped || attempt !== epoch) return;
         failures = 0;
@@ -362,7 +363,7 @@ export default function RoomClient({ code }: { code: string }) {
         undefined,
         undefined,
         timeout,
-        { rescueAfterMs: Math.min(RESCUE_AFTER_MS, timeout / 2) },
+        { rescueAfterMs: Math.min(RESCUE.rescueAfterMs, timeout / 2) },
       );
       apply(next);
       return currentRef.current ?? next;
@@ -401,7 +402,7 @@ export default function RoomClient({ code }: { code: string }) {
             remaining(),
           ),
           // Safe to send twice: the request ID makes the second a no-op.
-          { rescueAfterMs: RESCUE_AFTER_MS },
+          RESCUE,
         );
         apply(next);
         setRecovering(false);
@@ -492,7 +493,7 @@ export default function RoomClient({ code }: { code: string }) {
           { action: "chat", text, requestId },
           undefined,
           ACTION_TIMEOUT_MS,
-          { rescueAfterMs: RESCUE_AFTER_MS },
+          RESCUE,
         );
         apply(next);
         return null;
@@ -515,7 +516,7 @@ export default function RoomClient({ code }: { code: string }) {
           `/api/rooms/${code}`,
           data,
           undefined,
-          ACTION_TIMEOUT_MS,
+          BUTTON_TIMEOUT_MS,
         );
         apply(next);
         return next;
