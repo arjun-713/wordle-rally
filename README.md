@@ -31,6 +31,7 @@ Rooms live in Upstash Redis, whose free tier allows 500,000 commands a month. Th
 - **Polls** read Redis directly with a 2-second timeout. Players polling the same room on one server instance share a single read, reused for 1.5 seconds (`RALLY_ROOM_REUSE_MS`).
 - **Poll timing** follows the game: every 3s in a live round (4s after 30 quiet seconds, 8s after 2 idle minutes) and every 2s between rounds. Lobbies poll every 4s while seats fill (10s and 20s when quiet) and every 3s once full, so everyone catches the 5-second start countdown. Hidden tabs stop polling. Values are in `lib/room-polling.ts`.
 - **Chat** is stored in the room (the last 30 messages), so it arrives with the polls players already make. Each message is one write and no extra reads.
+- **Network blips:** browsers send every request over one long-lived connection, and a brief network drop can kill it silently; Safari takes ~11s and Chrome ~21s to notice. Room checks, guesses and chat (all safe to send twice) are also sent over the browser's separate cookie-free connection if no reply arrives within 2s, proving identity with a short-lived signed token (`X-Rally-Auth`, signed with the daily secret). Guesses keep retrying for up to 90s with the same request ID, so a guess is never counted twice.
 
 | Month                                                    | Worst case (no shared reads) | Share of free tier |
 | -------------------------------------------------------- | ---------------------------- | ------------------ |

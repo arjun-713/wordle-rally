@@ -31,63 +31,130 @@ export function newRequestId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 14)}`;
 }
 
-// Bound the entire response, including its body. A lost mutation reply does
-// not imply that the server failed to save it; callers reconcile before retry.
-export async function api<T>(
+// The latest signed identity token from the server (see lib/http.ts). Kept in
+// memory only; it lets a stalled request be retried without cookies.
+let authToken: string | null = null;
+
+type Attempt = { credentials: RequestCredentials; token?: string };
+
+async function send<T>(
   url: string,
-  data?: unknown,
-  signal?: AbortSignal,
-  timeoutMs = API_TIMEOUT_MS,
+  data: unknown,
+  attempt: Attempt,
+  signal: AbortSignal,
 ): Promise<T> {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(
-        new ApiError(
-          "This request took too long. Please try again.",
-          0,
-          "REQUEST_TIMEOUT",
-        ),
-      );
-      controller.abort();
-    }, timeoutMs);
-  });
+  let response: Response;
+  let json: { error?: string; code?: string } | null;
   try {
-    return await Promise.race([
-      (async () => {
-        const response = await fetch(url, {
-          method: data ? "POST" : "GET",
-          ...(data
-            ? {
-                body: JSON.stringify(data),
-                headers: { "Content-Type": "application/json" },
-              }
-            : {}),
-          cache: "no-store",
-          signal: signal
-            ? AbortSignal.any([signal, controller.signal])
-            : controller.signal,
-        });
-        const json = await response.json();
-        if (!response.ok)
-          throw new ApiError(
-            json?.error ?? "Something went wrong. Please try again.",
-            response.status,
-            json?.code,
-          );
-        return json as T;
-      })(),
-      deadline,
-    ]);
+    response = await fetch(url, {
+      method: data ? "POST" : "GET",
+      ...(data ? { body: JSON.stringify(data) } : {}),
+      headers: {
+        ...(data ? { "Content-Type": "application/json" } : {}),
+        ...(attempt.token ? { "X-Rally-Auth": attempt.token } : {}),
+      },
+      credentials: attempt.credentials,
+      cache: "no-store",
+      signal,
+    });
+    const issued = response.headers?.get("x-rally-auth");
+    if (issued) authToken = issued;
+    json = await response.json();
   } catch (error) {
-    if (signal?.aborted || error instanceof ApiError) throw error;
+    if (error instanceof ApiError) throw error;
     throw new ApiError(
       "Could not reach the game. Check your connection and try again.",
       0,
       "NETWORK_ERROR",
     );
-  } finally {
-    clearTimeout(timer);
   }
+  if (!response.ok)
+    throw new ApiError(
+      json?.error ?? "Something went wrong. Please try again.",
+      response.status,
+      json?.code,
+    );
+  return json as T;
+}
+
+// Bound the entire response, including its body. A lost mutation reply does
+// not imply that the server failed to save it; callers reconcile before retry.
+//
+// `rescueAfterMs` is for requests that are safe to send twice (reads, and
+// writes carrying a request ID). If no reply arrives in time, the same request
+// also goes out on the browser's separate cookie-free connection, which a
+// network blip that killed the main connection usually hasn't touched. The
+// first reply wins and the other is cancelled.
+export async function api<T>(
+  url: string,
+  data?: unknown,
+  signal?: AbortSignal,
+  timeoutMs = API_TIMEOUT_MS,
+  options: { rescueAfterMs?: number } = {},
+): Promise<T> {
+  // A caller's own cancellation stays a standard AbortError, distinct from
+  // a transport failure.
+  const aborted = () => new DOMException("Aborted", "AbortError");
+  if (signal?.aborted) throw aborted();
+  return new Promise<T>((resolve, reject) => {
+    const controllers: AbortController[] = [];
+    let settled = false;
+    let running = 0;
+    let rescued = false;
+    let lastError: unknown;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const finish = (outcome: () => void) => {
+      if (settled) return;
+      settled = true;
+      timers.forEach(clearTimeout);
+      controllers.forEach((c) => c.abort());
+      signal?.removeEventListener("abort", cancel);
+      outcome();
+    };
+    const cancel = () => finish(() => reject(aborted()));
+    signal?.addEventListener("abort", cancel, { once: true });
+    const start = (attempt: Attempt) => {
+      const controller = new AbortController();
+      controllers.push(controller);
+      running++;
+      send<T>(url, data, attempt, controller.signal).then(
+        (value) => finish(() => resolve(value)),
+        (error) => {
+          running--;
+          lastError = error;
+          // The server answered: that answer stands.
+          if (error instanceof ApiError && error.status > 0)
+            return finish(() => reject(error));
+          // The connection failed outright: try the backup at once.
+          if (!rescue()) if (running === 0) finish(() => reject(lastError));
+        },
+      );
+    };
+    const rescue = () => {
+      if (rescued || settled || options.rescueAfterMs === undefined)
+        return false;
+      if (!authToken) return false;
+      rescued = true;
+      start({ credentials: "omit", token: authToken });
+      return true;
+    };
+    start({ credentials: "same-origin" });
+    if (options.rescueAfterMs !== undefined)
+      timers.push(setTimeout(rescue, options.rescueAfterMs));
+    timers.push(
+      setTimeout(
+        () =>
+          finish(() =>
+            reject(
+              new ApiError(
+                "This request took too long. Please try again.",
+                0,
+                "REQUEST_TIMEOUT",
+              ),
+            ),
+          ),
+        timeoutMs,
+      ),
+    );
+  });
 }

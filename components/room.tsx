@@ -48,13 +48,20 @@ import { TopNav } from "./navigation";
 import { api, Modal, Rules, savedName, saveName } from "./shared";
 import { finalConfig, RoomConfigFields, sameConfig } from "./room-config";
 const ACTION_TIMEOUT_MS = 8000;
-const GUESS_TIMEOUT_MS = 7000;
+// A warm server answers in ~80ms. The first try allows for a cold start
+// (~2s); later tries are short so a dead connection is retried quickly.
+const GUESS_FIRST_TIMEOUT_MS = 6000;
+const GUESS_TIMEOUT_MS = 4000;
 const GUESS_RECOVERY_MS = 1500;
-const POLL_TIMEOUT_MS = 8000;
+const POLL_TIMEOUT_MS = 6000;
+// No reply this long (normal is ~80ms): also try the backup connection.
+const RESCUE_AFTER_MS = 2000;
 const ACTION_RETRY_DELAYS = [250, 750, 1500];
-const GUESS_RETRY_DELAYS = [300, 1000, 2000, 3000];
-// How long a guess keeps retrying by itself before handing back to the player.
-const GUESS_RETRY_WINDOW_MS = 30000;
+const GUESS_RETRY_DELAYS = [250, 500, 1000, 1000];
+// How long a guess keeps retrying by itself before handing back to the
+// player. A dead connection takes a browser 11-21s to notice, so this
+// comfortably outlasts one network blip.
+const GUESS_RETRY_WINDOW_MS = 90000;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 // Wait before a retry, but go at once if the connection comes back.
 function waitForNetwork(ms: number) {
@@ -255,6 +262,7 @@ export default function RoomClient({ code }: { code: string }) {
           undefined,
           controller.signal,
           POLL_TIMEOUT_MS,
+          { rescueAfterMs: RESCUE_AFTER_MS },
         );
         if (stopped || attempt !== epoch) return;
         failures = 0;
@@ -348,6 +356,7 @@ export default function RoomClient({ code }: { code: string }) {
         undefined,
         undefined,
         timeout,
+        { rescueAfterMs: Math.min(RESCUE_AFTER_MS, timeout / 2) },
       );
       apply(next);
       return currentRef.current ?? next;
@@ -380,7 +389,12 @@ export default function RoomClient({ code }: { code: string }) {
             revision: currentRef.current?.revision,
           },
           undefined,
-          Math.min(GUESS_TIMEOUT_MS, remaining()),
+          Math.min(
+            attempt === 0 ? GUESS_FIRST_TIMEOUT_MS : GUESS_TIMEOUT_MS,
+            remaining(),
+          ),
+          // Safe to send twice: the request ID makes the second a no-op.
+          { rescueAfterMs: RESCUE_AFTER_MS },
         );
         apply(next);
         setRecovering(false);
@@ -408,36 +422,43 @@ export default function RoomClient({ code }: { code: string }) {
             return fresh;
           throw error;
         }
-        // Slow or dropped connection: keep the word on the board until it
-        // lands, with no reload needed.
+        // Slow or dropped connection: keep the word on the board and resend
+        // the same request until it lands, with no reload needed. A resend
+        // is also the check: if the guess was saved and only its reply got
+        // lost, the server answers with the saved board. (A separate read
+        // first would just queue behind the same dead connection.)
         setRecovering(true);
-        // A lost response may hide a saved guess. Bound that check, and
-        // don't queue another read behind a known storage failure or conflict.
-        const retryDirectly =
+        // While waiting to resend, also check the saved board (with its own
+        // rescue): if only the replies are being lost, this adopts the saved
+        // guess. Running it alongside the wait adds no delay. Skip it when
+        // storage itself is slow or busy.
+        const storageTrouble =
           error instanceof ApiError &&
           (error.code === "STORAGE_SLOW" || error.code === "ROOM_BUSY");
-        if (!retryDirectly && navigator.onLine && remaining() > 0) {
-          const fresh = await freshRoom(
-            Math.min(GUESS_RECOVERY_MS, remaining()),
-          ).catch(() => null);
-          if (
-            fresh &&
-            (hasGuess(fresh, word, round, attemptsBefore) ||
-              stateMoved(fresh, round, matchId, match) ||
-              fresh.current?.ended)
-          ) {
-            setRecovering(false);
-            return fresh;
-          }
-        }
-        await waitForNetwork(
-          Math.min(
-            remaining(),
-            GUESS_RETRY_DELAYS[
-              Math.min(attempt, GUESS_RETRY_DELAYS.length - 1)
-            ],
+        const [fresh] = await Promise.all([
+          storageTrouble || !navigator.onLine
+            ? null
+            : freshRoom(Math.min(GUESS_RECOVERY_MS, remaining())).catch(
+                () => null,
+              ),
+          waitForNetwork(
+            Math.min(
+              remaining(),
+              GUESS_RETRY_DELAYS[
+                Math.min(attempt, GUESS_RETRY_DELAYS.length - 1)
+              ],
+            ),
           ),
-        );
+        ]);
+        if (
+          fresh &&
+          (hasGuess(fresh, word, round, attemptsBefore) ||
+            stateMoved(fresh, round, matchId, match) ||
+            fresh.current?.ended)
+        ) {
+          setRecovering(false);
+          return fresh;
+        }
       }
     }
     throw new ApiError(
@@ -458,6 +479,7 @@ export default function RoomClient({ code }: { code: string }) {
           { action: "chat", text, requestId },
           undefined,
           ACTION_TIMEOUT_MS,
+          { rescueAfterMs: RESCUE_AFTER_MS },
         );
         apply(next);
         return null;
@@ -779,7 +801,7 @@ export default function RoomClient({ code }: { code: string }) {
               )}
               {recovering ? (
                 <div className="game-error reconnecting" role="status">
-                  <span>Slow connection — retrying…</span>
+                  <span>Connection dropped — your guess will send itself.</span>
                 </div>
               ) : network ? (
                 <div className="game-error reconnecting" role="status">

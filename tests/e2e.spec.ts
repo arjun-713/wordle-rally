@@ -467,12 +467,71 @@ test("a lost multiplayer guess reply recovers the saved board without resubmitti
     await expect(page.locator(".game-status")).toContainText("Solved in 1/6", {
       timeout: 20000,
     });
-    expect(posts).toBe(1);
+    // The original and, after 2s, its backup-connection copy: never more,
+    // and the request ID makes the copy a no-op (checked below).
+    expect(posts).toBeLessThanOrEqual(2);
     const view: PublicRoom = await (
       await page.request.get(`/api/rooms/${f.code}?fresh=1`)
     ).json();
     const mine = view.players.find((player) => player.id === view.me)!;
     expect(mine.score).toBe(1);
+    expect((await roomSecret(f.code)).rounds[0].guesses[view.me]).toHaveLength(
+      1,
+    );
+  } finally {
+    release();
+    await page.unroute("**/api/rooms/*");
+    await f.close();
+  }
+});
+
+test("a guess stuck on a dead connection lands through the backup within seconds", async ({
+  browser,
+}) => {
+  test.setTimeout(60000);
+  const f = await friends(browser, {
+    mode: "duel",
+    players: 2,
+    rounds: 1,
+    seconds: 0,
+  });
+  const page = f.pages[0];
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const backup: { cookie: boolean; token: boolean }[] = [];
+  try {
+    await start(f.pages, f.code);
+    const answer = (await roomSecret(f.code)).rounds[0].answer;
+    // The main (cookie) connection is dead: its guesses never get a reply.
+    // Requests on the separate cookie-free connection get through.
+    await page.route("**/api/rooms/*", async (route) => {
+      const request = route.request();
+      const headers = await request.allHeaders();
+      const isGuess =
+        request.method() === "POST" &&
+        request.postDataJSON()?.action === "guess";
+      if (isGuess && headers["x-rally-auth"]) {
+        backup.push({ cookie: !!headers.cookie, token: true });
+        await route.continue();
+      } else if (isGuess) {
+        await held;
+        await route.abort().catch(() => {});
+      } else await route.continue();
+    });
+    const sent = Date.now();
+    await page.getByLabel("Type your five-letter guess").fill(answer);
+    await page.getByLabel("Type your five-letter guess").press("Enter");
+    await expect(page.locator(".game-status")).toContainText("Solved in 1/6", {
+      timeout: 8000,
+    });
+    expect(Date.now() - sent).toBeLessThan(5000);
+    // It went out without the cookie, proving identity with the signed token.
+    expect(backup.length).toBeGreaterThanOrEqual(1);
+    expect(backup[0]).toEqual({ cookie: false, token: true });
+    const view: PublicRoom = await (
+      await page.request.get(`/api/rooms/${f.code}?fresh=1`)
+    ).json();
+    expect(view.players.find((p) => p.id === view.me)!.score).toBe(1);
     expect((await roomSecret(f.code)).rounds[0].guesses[view.me]).toHaveLength(
       1,
     );
@@ -794,7 +853,9 @@ test("a storage failure and a stalled recovery read don't block a multiplayer gu
     await expect(host.locator(".game-status")).toContainText("Solved in 1/6", {
       timeout: 6500,
     });
-    expect(checks).toBe(1);
+    // The dropped connection fails over to the backup at once, so the
+    // recovery read may not be needed at all; it never runs twice.
+    expect(checks).toBeLessThanOrEqual(1);
     expect(ids).toHaveLength(3);
     expect(new Set(ids).size).toBe(1);
     const view: PublicRoom = await (

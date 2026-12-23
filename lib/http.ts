@@ -1,11 +1,71 @@
-import { cookies } from "next/headers";
-import { createHash, randomBytes } from "node:crypto";
+import { cookies, headers } from "next/headers";
+import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  timingSafeEqual,
+} from "node:crypto";
 import { NextResponse } from "next/server";
 import { GameError, requireGame } from "./engine";
+
+// Browsers reuse one connection for every request to the site. When a network
+// blip silently kills it, requests hang until the browser notices (~11s in
+// Safari, ~21s in Chrome). Chrome keeps a separate connection for requests
+// sent without cookies, so the client retries stalled requests there. Those
+// requests prove the player's identity with this short-lived signed token,
+// which every response carries in the X-Rally-Auth header.
+export const AUTH_HEADER = "x-rally-auth";
+const AUTH_TTL_MS = 6 * 60 * 60 * 1000;
+let localSecret: string | undefined;
+function authSecret(): string {
+  // Hosted deployments always have the daily secret; the label below keeps
+  // these signatures separate from its other use.
+  const configured =
+    process.env.RALLY_AUTH_SECRET || process.env.RALLY_DAILY_SECRET;
+  return configured || (localSecret ??= randomBytes(32).toString("hex"));
+}
+const signature = (id: string, expires: number) =>
+  createHmac("sha256", authSecret())
+    .update(`rally-auth-v1:${id}:${expires}`)
+    .digest("base64url");
+export function issueAuth(id: string, now = Date.now()): string {
+  const expires = now + AUTH_TTL_MS;
+  return `${id}.${expires}.${signature(id, expires)}`;
+}
+export function verifyAuth(token: string, now = Date.now()): string | null {
+  const match = /^([a-f0-9]{32})\.(\d{13})\.([A-Za-z0-9_-]{43})$/.exec(token);
+  if (!match) return null;
+  const [, id, expiresText, given] = match;
+  const expires = Number(expiresText);
+  if (expires < now) return null;
+  const expected = Buffer.from(signature(id, expires));
+  const actual = Buffer.from(given);
+  return expected.length === actual.length && timingSafeEqual(expected, actual)
+    ? id
+    : null;
+}
+// The identity resolved for the current request, so respond() can attach a
+// fresh token without every route passing it along.
+const requestScope = new AsyncLocalStorage<{ id?: string }>();
+function resolved(id: string): string {
+  const scope = requestScope.getStore();
+  if (scope) scope.id = id;
+  return id;
+}
+
 export async function identity(): Promise<string> {
   const jar = await cookies();
   let token = jar.get("rally-player")?.value;
   if (!token || !/^[a-f0-9]{64}$/.test(token)) {
+    // A backup-connection request carries no cookie, only a signed token.
+    // Never mint a new player for it: that would split one person in two.
+    const signed = (await headers()).get(AUTH_HEADER);
+    if (signed) {
+      const id = verifyAuth(signed);
+      requireGame(id, "Your session expired. Reload the page.", 401, "AUTH");
+      return resolved(id);
+    }
     token = randomBytes(32).toString("hex");
     jar.set("rally-player", token, {
       httpOnly: true,
@@ -17,7 +77,9 @@ export async function identity(): Promise<string> {
       maxAge: 60 * 60 * 24 * 365 * 5,
     });
   }
-  return createHash("sha256").update(token).digest("hex").slice(0, 32);
+  return resolved(
+    createHash("sha256").update(token).digest("hex").slice(0, 32),
+  );
 }
 export async function body(request: Request): Promise<Record<string, unknown>> {
   const origin = request.headers.get("origin");
@@ -84,9 +146,17 @@ export async function body(request: Request): Promise<Record<string, unknown>> {
   return parsed;
 }
 export async function respond(work: () => Promise<unknown>) {
+  const scope: { id?: string } = {};
+  return requestScope.run(scope, () => respondIn(scope, work));
+}
+async function respondIn(scope: { id?: string }, work: () => Promise<unknown>) {
   try {
-    return NextResponse.json(await work(), {
-      headers: { "Cache-Control": "private, no-store" },
+    const data = await work();
+    return NextResponse.json(data, {
+      headers: {
+        "Cache-Control": "private, no-store",
+        ...(scope.id ? { "X-Rally-Auth": issueAuth(scope.id) } : {}),
+      },
     });
   } catch (error) {
     if (!(error instanceof GameError))
